@@ -1,0 +1,1112 @@
+# ui.py
+UI_HTML = r"""<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MCN Control Center</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 16px; }
+    .row { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 12px; }
+    h2 { margin: 0 0 8px 0; font-size: 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 6px; border-bottom: 1px solid #eee; vertical-align: top; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #ccc; font-size: 11px; }
+    .TRUSTED { border-color: #3aa655; }
+    .UNKNOWN { border-color: #999; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .muted { color: #666; }
+    .link { cursor: pointer; text-decoration: underline; text-decoration-style: dotted; }
+    .layout { display: grid; grid-template-columns: 1fr 420px; gap: 16px; }
+    .drawer { position: sticky; top: 16px; height: calc(100vh - 32px); overflow: auto; }
+    .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; font-size: 12px; }
+    .sep { height: 1px; background: #eee; margin: 10px 0; }
+    pre { background: #fafafa; border: 1px solid #eee; border-radius: 10px; padding: 10px; overflow: auto; font-size: 11px; }
+    button { border: 1px solid #ddd; background: white; border-radius: 10px; padding: 6px 10px; cursor: pointer; }
+    .EXP { border-color: #cc8a00; }
+    .badge { display:inline-block; padding:2px 8px; border:1px solid rgba(255,255,255,.15); border-radius:999px; font-size:11px; margin-right:6px; }
+    .btn { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.16); padding:6px 10px; border-radius:10px; cursor:pointer; }
+    .btn:hover { background:rgba(255,255,255,.12); }
+    #mcn_nodes thead th { position: sticky; top: 0; background: white; z-index: 1; }
+    @keyframes dash {
+    to { stroke-dashoffset: -80; }
+    }
+    .pathPulse {
+      stroke-dasharray: 10 8;
+      stroke-dashoffset: 0;
+      animation: dash 1.2s linear infinite;
+      filter: url(#glow);
+    }
+    .edgeDim { opacity: 0.30; }
+    .edgeNorm { opacity: 0.55; }
+    .nodeLabel { pointer-events:none; }
+  </style>
+</head>
+<body>
+  <h1 style="margin:0 0 12px 0;">MCN Control Center</h1>
+  <div class="muted" id="status">Loading…</div>
+
+  <div class="layout" style="margin-top:12px;">
+    <div class="row">
+      <div class="card">
+        <h2>Subjects</h2>
+        <div class="muted" style="margin-bottom:8px;">Active nodes seen via TAMs (click a subject)</div>
+
+  <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
+    <input id="q" placeholder="Search (id, label, zone)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+        <select id="sort" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+              <option value="last">Sort: last seen</option>
+              <option value="score">Sort: trust score</option>
+              <option value="tams">Sort: tam count</option>
+        </select>
+        </div>
+        <table id="subjects">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Src</th>
+              <th>Label</th>
+              <th>Zone</th>
+              <th>Role</th>
+              <th>Last</th>
+              <th>TAMs</th>
+              <th>Status</th>
+              <th>Score</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <div class="sep"></div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <h2 style="font-size:14px;margin:0;">MCN Nodes</h2>
+          <div class="muted" style="font-size:12px;">Observed telemetry (Reticulum/agents)</div>
+        </div>
+
+        <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
+          <input id="q_mcn" placeholder="Search MCN (id)…"
+                 style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+        </div>
+
+        <div style="max-height: 260px; overflow:auto; border:1px solid #eee; border-radius:12px;">
+          <table id="mcn_nodes">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>State</th>
+                <th>Transports</th>
+                <th>Last</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Edges</h2>
+        <div class="muted" style="margin-bottom:8px;">Signer → Subject (click an id)</div>
+        <table id="edges">
+          <thead>
+            <tr>
+              <th>From</th>
+              <th>To</th>
+              <th>Weight</th>
+              <th>Last</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      <div class="sep"></div>
+      <h2 style="font-size:14px;margin:0 0 6px 0;">Observed Edges</h2>
+      <div class="muted" style="margin-bottom:8px;">Reticulum peer-to-peer (from beacons)</div>
+      <table id="edges_obs">
+        <thead>
+          <tr>
+            <th>From</th>
+            <th>To</th>
+            <th>W</th>
+            <th>Hops</th>
+            <th>Last</th>
+          </tr>
+        </thead>
+      <tbody></tbody>
+    </table>
+
+      <div class="sep"></div>
+      <h2 style="font-size:14px;margin:0 0 6px 0;">Mesh map</h2>
+      <div class="muted" style="margin-bottom:6px;">Centered on the selected node (click nodes to open details)</div>
+      <div id="meshmap" class="card" style="border:none; padding:0; background:transparent;"></div>
+      </div>
+    </div>
+
+    <div class="card drawer" id="drawer">
+      <div style="display:flex; align-items:center; justify-content:space-between;">
+        <h2 style="margin:0;">Details</h2>
+        <button id="closeBtn" title="Clear selection">Clear</button>
+      </div>
+      <div class="muted" style="margin:6px 0 10px 0;">Select a subject or edge to inspect.</div>
+      <div id="detailBody"></div>
+    </div>
+  </div>
+
+<script>
+const API = location.origin;
+let SUBJECTS = [];
+let EDGES = [];
+let OBS_STATS = {}; // { idHex: {deg,last_ts} }
+let MESH_TARGET = null; // currently selected target node in mini-map
+let MESH_PATH = [];     // highlighted path array of hex ids
+let SELECTED_NODE = null;   // hex id currently open in drawer
+let AUTO_TICK = null;
+let IN_OPENNODE = false;       // prevents re-entrant openNode loops
+let PAUSE_AUTO_UNTIL = 0;      // timestamp ms
+
+function short(hex) {
+  if (!hex) return "";
+  return hex.slice(0, 8) + "…" + hex.slice(-6);
+}
+
+function normHex(s) {
+  return (s || "").trim().toLowerCase();
+}
+
+function pauseAuto(ms = 8000) {
+  PAUSE_AUTO_UNTIL = Date.now() + ms;
+}
+
+function tsToLocal(sec) {
+  const d = new Date(sec * 1000);
+  return d.toLocaleString();
+}
+function secondsLeft(exp, nowSec) {
+  return Math.max(0, exp - nowSec);
+}
+function expiryBadge(exp, nowSec) {
+  const left = exp - nowSec;
+  if (left <= 0) return '<span class="pill UNKNOWN">expired</span>';
+  if (left <= 15 * 60) return '<span class="pill UNKNOWN">expiring ≤15m</span>';
+  if (left <= 2 * 3600) return '<span class="pill UNKNOWN">expiring ≤2h</span>';
+  return '<span class="pill TRUSTED">fresh</span>';
+}
+function esc(s) {
+  return (s ?? "").toString()
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;");
+}
+
+function iconForTransport(name, status) {
+  let icon = "🕸️";
+  if (name === "wan") icon = "🌐";
+  else if (name === "lora") icon = "📡";
+  else if (name === "wifi_direct") icon = "📶";
+  else if (name === "serial") icon = "🧵";
+  else if (name === "cellular") icon = "🛜";
+  else if (name === "offline_relay") icon = "📦";
+  return icon + ((status && status !== "up") ? "❌" : "");
+}
+
+function summarizeTransports(list) {
+  if (!list || !list.length) return "";
+  return list
+    .map(t => iconForTransport(t.transport, (t.status || "unknown").toLowerCase()))
+    .join(" ");
+}
+
+function renderMeshMap(centerIdHex, nodeData, graphData) {
+  centerIdHex = normHex(centerIdHex);
+  const host = document.getElementById("meshmap");
+  if (!host) return;
+
+  if (!centerIdHex || !graphData || !graphData.ok) {
+    host.innerHTML = `<div class="muted">Select a node to view the mesh map.</div>`;
+    return;
+  }
+
+const top = graphData.top || {};
+const out = (top.out || []).slice(0, 8);
+const inn = (top.in || []).slice(0, 8);
+
+// Observed neighbors from /node payload (Reticulum beacons)
+const obs = (nodeData?.observed?.neighbors || []); // [{id,hops,last_ts,...}] expected
+
+// Build neighbors + edges
+const seen = new Set();
+let neighbors = [];
+let edges = [];
+
+// --- Mode A: trust graph (TAM/topology) ---
+if (out.length || inn.length) {
+  for (const x of [...out, ...inn]) {
+    if (!x || !x.id) continue;
+    if (x.id === centerIdHex) continue;
+    if (seen.has(x.id)) continue;
+    seen.add(x.id);
+    neighbors.push(x);
+    if (neighbors.length >= 12) break;
+  }
+
+  // outbound (center -> n), inbound (n -> center)
+  for (const x of out) edges.push({ from: centerIdHex, to: x.id, w: Number(x.w || 0), dir: "out" });
+  for (const x of inn) edges.push({ from: x.id, to: centerIdHex, w: Number(x.w || 0), dir: "in" });
+
+// --- Mode B: observed graph fallback (Reticulum beacons) ---
+} else if (obs.length) {
+  // normalize obs entries to {id, w}
+  for (const n of obs) {
+    const id = normHex((typeof n === "string") ? n : n?.id);
+    if (!id) continue;
+    if (id === centerIdHex) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    neighbors.push({ id, w: 1 });
+    if (neighbors.length >= 12) break;
+  }
+
+  // simple edges center -> neighbor (we’ll render without arrows below)
+  for (const n of neighbors) edges.push({ from: centerIdHex, to: n.id, w: 1, dir: "obs" });
+}
+
+const maxW = Math.max(1, ...edges.map(e => e.w || 0));
+
+  // Transports:
+  // - center node: from /node payload
+  // - neighbors: from /node/{id}/graph neighbor_transports
+  const centerTransports = (nodeData?.mcn?.transports || []);
+  const nt = (graphData.neighbor_transports || {}); // {hex: [ {transport,status,source}, ... ]}
+
+  function transportsFor(idHex) {
+    if (idHex === centerIdHex) return centerTransports;
+    return nt[idHex] || [];
+  }
+
+  // Layout (hop rings when obs is present)
+const W = 420, H = 280;
+const cx = Math.floor(W / 2), cy = Math.floor(H / 2);
+
+const pos = {};
+pos[centerIdHex] = { x: cx, y: cy };
+
+// Build hop map from obs payload if available
+const hopMap = {};
+for (const n of obs) {
+  const id = normHex((typeof n === "string") ? n : n?.id);
+  if (!id) continue;
+  const h = Number((typeof n === "object" && n) ? n.hops : NaN);
+  if (Number.isFinite(h)) hopMap[id] = h;
+}
+
+// Group neighbors by hop ring (default ring=1)
+const rings = new Map(); // hop -> [id...]
+for (const n of neighbors) {
+  const h = Number.isFinite(hopMap[n.id]) ? hopMap[n.id] : 1;
+  if (!rings.has(h)) rings.set(h, []);
+  rings.get(h).push(n.id);
+}
+
+// Sort rings so hop=1 inner, hop=2 outer...
+const ringKeys = Array.from(rings.keys()).sort((a,b) => a-b);
+
+// radii per hop ring
+const baseR = 70;
+const stepR = 48;
+
+for (let rk = 0; rk < ringKeys.length; rk++) {
+  const hop = ringKeys[rk];
+  const ids = rings.get(hop) || [];
+  const R = baseR + rk * stepR;
+
+  for (let i = 0; i < ids.length; i++) {
+    const a = (Math.PI * 2 * i) / Math.max(1, ids.length);
+    pos[ids[i]] = { x: cx + Math.cos(a) * R, y: cy + Math.sin(a) * R };
+  }
+}
+
+  function strokeFor(w) {
+    const t = (w || 0) / maxW;
+    return (1.2 + 4.0 * t).toFixed(2);
+  }
+
+async function fetchPath(toIdHex) {
+  try {
+    const url = API + `/observed/path?a=${centerIdHex}&b=${toIdHex}&max_hops=12`;
+    const res = await fetch(url).then(r => r.json());
+    return (res && res.found) ? (res.path || []) : [];
+  } catch {
+    return [];
+    }
+  }
+
+  function degFor(idHex) {
+    return Number(OBS_STATS?.[idHex]?.deg || 0);
+  }
+
+  function nodeCircle(idHex, isCenter) {
+  const p = pos[idHex];
+  if (!p) return ""; // safety
+
+  const tr = summarizeTransports(transportsFor(idHex));
+  const tip = tr ? `${idHex}\n${tr}` : idHex;
+  function transportEmojiSummary(list) {
+    const s = new Set((list || []).map(x => (x.transport || "").toLowerCase()));
+    const out = [];
+    if (s.has("lora")) out.push("📡");
+    if (s.has("reticulum")) out.push("🕸️");
+    if (s.has("wifi_direct") || s.has("wifi")) out.push("📶");
+    if (s.has("wan")) out.push("🌐");
+    if (s.has("serial")) out.push("🔌");
+    if (!out.length) out.push("•");
+    return out.join("");
+  }
+  const hint = transportEmojiSummary(transportsFor(idHex));
+
+  const deg = degFor(idHex);
+  const r = isCenter ? 18 : 14;
+
+  // glow strength: 0..1
+  const glow = Math.min(1, deg / 6);
+  const haloR = r + 6 + glow * 10;
+  const haloOpacity = (0.10 + glow * 0.25).toFixed(3);
+
+  const isTarget = (MESH_TARGET === idHex);
+
+  return `
+    <g class="node" data-node="${idHex}" style="cursor:pointer;">
+      <title>${esc(tip)}</title>
+
+      <!-- halo -->
+      <circle cx="${p.x}" cy="${p.y}" r="${haloR}"
+              fill="rgb(80,160,255)" fill-opacity="${haloOpacity}" stroke="none" />
+
+      <!-- core -->
+      <circle cx="${p.x}" cy="${p.y}" r="${r}"
+              fill="rgb(255,255,255)" fill-opacity="0.10"
+              stroke="rgb(255,255,255)" stroke-opacity="0.35" stroke-width="1.5" />
+
+      <!-- selected ring -->
+      ${isTarget ? `
+        <circle cx="${p.x}" cy="${p.y}" r="${r + 5}"
+                fill="none" stroke="rgb(80,160,255)" stroke-opacity="0.95" stroke-width="2.5" />
+      ` : ""}
+
+      <text x="${p.x}" y="${p.y + 4}" text-anchor="middle"
+            font-size="${isCenter ? 11 : 10}"
+            fill="rgb(255,255,255)" fill-opacity="0.95"
+            class="mono">${esc(short(idHex))}</text>
+
+      ${hint ? `
+        <text x="${p.x}" y="${p.y + (isCenter ? 30 : 26)}" text-anchor="middle"
+              font-size="12"
+              fill="rgb(255,255,255)" fill-opacity="0.70">${esc(hint)}</text>
+      ` : ""}
+    </g>
+  `;
+}
+
+  // Safety: if any coords are NaN, bail to a simple message
+  for (const [k, v] of Object.entries(pos)) {
+    if (!v || !Number.isFinite(v.x) || !Number.isFinite(v.y)) {
+      host.innerHTML = `<div class="muted">Mesh map: bad coordinates for ${esc(k)}</div>`;
+      console.log("BAD POS", k, v, {centerIdHex, neighbors, edges, pos});
+    return;
+  }
+}
+
+  // SVG
+  const edgeSvgs = edges.map(e => {
+    const a = pos[e.from], b = pos[e.to];
+    if (!a || !b) return "";
+    return `
+      <line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"
+            stroke="rgb(255,255,255)" stroke-opacity="0.25"
+            stroke-width="${strokeFor(e.w)}"
+            ${e.dir === "obs" ? "" : `marker-end="url(#arrow)"`}
+        />
+      `;
+  }).join("");
+
+// Path highlight overlay (center -> target)
+const pathPairs = [];
+for (let i = 0; i + 1 < (MESH_PATH || []).length; i++) {
+  pathPairs.push([MESH_PATH[i], MESH_PATH[i + 1]]);
+}
+
+const pathSvgs = pathPairs.map(([u, v]) => {
+  const a = pos[u], b = pos[v];
+  if (!a || !b) return "";
+  return `
+  <line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"
+        class="pathPulse"
+        stroke="rgba(80,160,255,.95)"
+        stroke-width="6"
+        marker-end="url(#arrowGlow)" />
+`;
+}).join("");
+
+  const nodesSvg = [
+    nodeCircle(centerIdHex, true),
+    ...neighbors.map(n => nodeCircle(normHex(n.id), false))
+  ].join("");
+  host.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="280" style="border:1px solid rgba(255,255,255,.10); background:linear-gradient(180deg, rgba(0,0,0,.45), rgba(0,0,0,.25));">
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <path d="M0,0 L8,4 L0,8 Z" fill="rgb(255,255,255)" fill-opacity="0.35"></path>
+        </marker>
+        <marker id="arrowGlow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+          <path d="M0,0 L7,3.5 L0,7 Z" fill="rgb(80,160,255)" fill-opacity="0.85"></path>
+        </marker>
+        <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="2.2" result="coloredBlur"/>
+          <feMerge>
+            <feMergeNode in="coloredBlur"/>
+            <feMergeNode in="SourceGraphic"/>
+          </feMerge>
+        </filter>
+      </defs>
+
+      ${edgeSvgs}
+      ${pathSvgs}
+      ${nodesSvg}
+    </svg>
+  `;
+
+    // Wire clicks
+  host.querySelectorAll("[data-node]").forEach(el => {
+    el.addEventListener("click", async () => {
+      pauseAuto(); // prevent auto-refresh from stomping our selection while we click around 
+      const id = el.getAttribute("data-node");
+      if (!id) return;
+
+      if (id === centerIdHex) {
+        // Clear highlight if clicking center
+        MESH_TARGET = null;
+        MESH_PATH = [];
+        renderMeshMap(centerIdHex, nodeData, graphData);
+        openNode(id);
+        return;
+      }
+
+      // Set target + fetch path from center -> id
+      MESH_TARGET = id;
+      MESH_PATH = await fetchPath(id);
+
+      // Re-render so highlight shows immediately
+      renderMeshMap(centerIdHex, nodeData, graphData);
+
+      // Open details
+      openNode(id);
+    });
+  });
+}
+
+function setHashNode(id) {
+  history.replaceState(null, "", "#node=" + id);
+}
+function getHashNode() {
+  const m = location.hash.match(/node=([0-9a-f]+)/i);
+  return m ? m[1] : null;
+}
+function clearHash() {
+  history.replaceState(null, "", "#");
+}
+async function loadAll() {
+  wireDrawerAutoPause();
+  const health = await fetch(API + "/health").then(r => r.json());
+  document.getElementById("status").textContent =
+    `OK • kam_count=${health.kam_count} • server_time=${tsToLocal(health.time)}`;
+
+  await refreshSubjects();
+  await refreshGraph();
+  await refreshMcnNodes();
+  await refreshObservedGraph();
+  await refreshObservedStats();
+  const pinned = getHashNode();
+  if (pinned) openNode(pinned);
+
+  startAutoRefresh();
+}
+
+function startAutoRefresh() {
+  if (AUTO_TICK) return;
+  AUTO_TICK = setInterval(async () => {
+    try {
+      await refreshObservedStats();
+      await refreshSubjects();
+      await refreshGraph();
+      await refreshObservedGraph();
+      if (typeof refreshMcnNodes === "function") await refreshMcnNodes();
+
+      // If a node is selected, refresh its details + mesh map
+      // If a node is selected, refresh its details + mesh map (only if not paused)
+      if (SELECTED_NODE && Date.now() > PAUSE_AUTO_UNTIL) {
+        await openNode(SELECTED_NODE, { silent: true }); // we'll add silent in a sec
+      }
+    } catch (e) {
+      // don't kill the interval on transient failures
+      console.warn("autoRefresh error", e);
+    }
+  }, 5000);
+}
+
+async function refreshSubjects() {
+  const data = await fetch(API + "/subjects?limit=200&enrich=1").then(r => r.json());
+  SUBJECTS = data.items || [];
+  renderSubjects();
+}
+
+let MCN_NODES = [];
+
+function transportBadges(transports) {
+  const list = transports || [];
+  if (!list.length) return `<span class="muted">—</span>`;
+  return list.map(t => {
+    const st = (t.status || "unknown").toLowerCase();
+    const icon =
+      t.transport === "wan" ? "🌐" :
+      t.transport === "lora" ? "📡" :
+      t.transport === "wifi_direct" ? "📶" :
+      t.transport === "serial" ? "🧵" :
+      t.transport === "cellular" ? "🛜" :
+      t.transport === "offline_relay" ? "📦" : "🕸️";
+    const down = (st !== "up") ? "❌" : "";
+    return `<span class="badge" title="${esc(t.transport)}:${esc(st)}">${icon}${down}</span>`;
+  }).join(" ");
+}
+
+async function refreshMcnNodes() {
+  const data = await fetch(API + "/mcn/nodes?limit=200").then(r => r.json());
+  MCN_NODES = data.items || [];
+  renderMcnNodes();
+}
+
+async function refreshObservedGraph() {
+  const data = await fetch(API + "/graph_observed?limit=2000").then(r => r.json());
+  const tbody = document.querySelector("#edges_obs tbody");
+  tbody.innerHTML = "";
+  for (const e of (data.edges || []).slice(0, 80)) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="mono link" data-node="${e.from}" title="${e.from}">${short(e.from)}</td>
+      <td class="mono link" data-node="${e.to}" title="${e.to}">${short(e.to)}</td>
+      <td>${e.weight}</td>
+      <td>${e.hops ?? "—"}</td>
+      <td>${tsToLocal(e.last_ts)}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+  tbody.querySelectorAll("[data-node]").forEach(el => {
+    el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
+  });
+}
+
+async function refreshObservedStats() {
+  const data = await fetch(API + "/observed/stats?limit=50000").then(r => r.json());
+  const map = {};
+  for (const it of (data.items || [])) {
+    map[it.id] = { deg: Number(it.deg||0), last_ts: Number(it.last_ts||0) };
+  }
+  OBS_STATS = map;
+}
+
+function renderMcnNodes() {
+  const q = (document.getElementById("q_mcn")?.value || "").trim().toLowerCase();
+  let items = MCN_NODES.slice();
+
+  if (q) items = items.filter(n => (n.node_id || "").toLowerCase().includes(q));
+
+  const tbody = document.querySelector("#mcn_nodes tbody");
+  tbody.innerHTML = "";
+
+  for (const n of items) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="mono link" data-node="${n.node_id}" title="${n.node_id}">${short(n.node_id)}</td>
+      <td><span class="pill ${esc((n.state || "UNKNOWN").toUpperCase())}">${esc(n.state || "unknown")}</span></td>
+      <td>${transportBadges(n.transports)}</td>
+      <td>${n.last_seen_ts ? tsToLocal(n.last_seen_ts) : "—"}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+
+  tbody.querySelectorAll("[data-node]").forEach(el => {
+    el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
+  });
+}
+
+function renderSubjects() {
+  const q = (document.getElementById("q")?.value || "").trim().toLowerCase();
+  const sort = document.getElementById("sort")?.value || "last";
+
+  let items = SUBJECTS.slice();
+
+  // filter
+  if (q) {
+    items = items.filter(it => {
+      const sub = (it.sub || "").toLowerCase();
+      const label = (it.label || "").toLowerCase();
+      const zone = (it.zone || "").toLowerCase();
+      const role = String(it.role ?? "").toLowerCase();
+      return sub.includes(q) || label.includes(q) || zone.includes(q) || role.includes(q);
+    });
+  }
+
+  // sort
+  if (sort === "score") {
+    items.sort((a,b) => (Number(b.best_score||0) - Number(a.best_score||0)) || (Number(b.last_ts||0) - Number(a.last_ts||0)));
+  } else if (sort === "tams") {
+    items.sort((a,b) => (Number(b.tam_count||0) - Number(a.tam_count||0)) || (Number(b.last_ts||0) - Number(a.last_ts||0)));
+  } else {
+    items.sort((a,b) => Number(b.last_ts||0) - Number(a.last_ts||0));
+  }
+
+  const dash = v => (v === null || v === undefined || v === "" ? "—" : v);
+    
+  const tbody = document.querySelector("#subjects tbody");
+  tbody.innerHTML = "";
+
+  for (const it of items) {
+    const ovrMark = it.label_override ? `<span class="badge">local</span>` : "";
+
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+        <td class="mono link" data-node="${it.sub}">${short(it.sub)}</td>
+        <td>${it.label_override ? `<span class="badge">local</span>` : `<span class="muted">kam</span>`}</td>
+        <td>${esc(dash(it.label))}</td>
+        <td>${esc(dash(it.zone))}</td>
+        <td class="mono">${esc(dash(it.role))}</td>
+        <td>${tsToLocal(it.last_ts)}</td>
+        <td>${it.tam_count}</td>
+        <td><span class="pill ${it.best_status}">${it.best_status}</span></td>
+        <td>${it.best_score}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+
+  tbody.querySelectorAll("[data-node]").forEach(el => {
+    el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
+  });
+}
+
+async function refreshGraph() {
+  const data = await fetch(API + "/graph?limit=2000").then(r => r.json());
+  const tbody = document.querySelector("#edges tbody");
+  tbody.innerHTML = "";
+  for (const e of data.edges.slice(0, 80)) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="mono link" data-node="${e.from}" title="${e.from}">${short(e.from)}</td>
+      <td class="mono link" data-node="${e.to}" title="${e.to}">${short(e.to)}</td>
+      <td>${e.weight}</td>
+      <td>${tsToLocal(e.last_ts)}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+  tbody.querySelectorAll("[data-node]").forEach(el => {
+    el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
+  });
+}
+
+async function openNode(idHex, opts = {}) {
+  idHex = normHex(idHex);
+  SELECTED_NODE = idHex;
+  setHashNode(idHex);
+
+  if (IN_OPENNODE) return;
+  IN_OPENNODE = true;
+
+  const body = document.getElementById("detailBody");
+  if (!opts.silent) {
+  body.innerHTML = `<div class="muted">Loading ${short(idHex)}…</div>`;
+  }
+try {
+const data = await fetch(API + "/node/" + idHex + "?limit=200").then(r => r.json());
+const g = await fetch(API + "/node/" + idHex + "/graph?limit=5000").then(r => r.json());
+renderMeshMap(idHex, data, g);
+// if auto-refresh + user is reading, do NOT rebuild the whole drawer
+if (opts.silent && Date.now() < PAUSE_AUTO_UNTIL) return;
+const nt = (g.neighbor_transports || {});
+const counts = (g.counts || {});
+const weights = (g.weights || {});
+const top = (g.top || {});
+
+if (!data.ok) {
+  body.innerHTML = `<div class="muted">Error: ${esc(data.error || "unknown")}</div>`;
+  return;
+}
+
+const kam = data.kam;
+const trust = data.trust || {};
+const about = data.tams_about || [];
+const issued = data.tams_issued || [];
+
+// effective badges come from the fetched payload
+const eff = data.effective || {};
+const effBadges = [
+  eff.label ? `<span class="badge">label:${esc(eff.label)}</span>` : "",
+  eff.zone ? `<span class="badge">zone:${esc(eff.zone)}</span>` : "",
+  (eff.role !== null && eff.role !== undefined && eff.role !== "")
+    ? `<span class="badge">role:${esc(String(eff.role))}</span>` : "",
+].filter(Boolean).join(" ") || `<span class="muted">no tags</span>`;
+
+const mcn = data.mcn || {};
+const mnode = mcn.node || {};
+const transports = mcn.transports || [];
+
+const obs = (data.observed && data.observed.neighbors) ? data.observed.neighbors : [];
+const obsRows = obs.slice(0, 10).map(n => `
+  <div style="display:flex; justify-content:space-between; gap:10px; margin:4px 0;">
+    <div class="mono link" data-node="${n.id}" title="${n.id}">${short(n.id)}</div>
+    <div class="muted">hops=${n.hops} • ${tsToLocal(n.last_ts)}</div>
+  </div>
+`).join("") || `<div class="muted">none</div>`;
+
+function transportBadge(t) {
+  const name = t.transport || "other";
+  const st = (t.status || "unknown").toLowerCase();
+  const src = (t.source || "observed").toLowerCase();
+
+  let icon = "🕸️";
+  if (name === "wan") icon = "🌐";
+  else if (name === "lora") icon = "📡";
+  else if (name === "wifi_direct") icon = "📶";
+  else if (name === "serial") icon = "🧵";
+  else if (name === "cellular") icon = "🛜";
+  else if (name === "offline_relay") icon = "📦";
+
+  const srcMark = (src === "operator") ? " (op)" : (src === "declared" ? " (decl)" : "");
+  return `<span class="badge" title="source: ${esc(src)}">${esc(icon + " " + name + ":" + st + srcMark)}</span>`;
+}
+
+const topoBadges = `
+  <span class="badge">🔗 peers:${esc(String(counts.peers_all ?? 0))}</span>
+  <span class="badge">↗ out:${esc(String(counts.out_peers ?? 0))}</span>
+  <span class="badge">↘ in:${esc(String(counts.in_peers ?? 0))}</span>
+  <span class="badge">✅ vouchPeers:${esc(String(counts.peers_vouch ?? 0))}</span>
+`;
+
+function transportIcons(list) {
+  if (!list || !list.length) return "";
+  return list.map(t => {
+    const name = t.transport;
+    const st = (t.status || "unknown").toLowerCase();
+    let icon = "🕸️";
+    if (name === "wan") icon = "🌐";
+    else if (name === "lora") icon = "📡";
+    else if (name === "wifi_direct") icon = "📶";
+    else if (name === "serial") icon = "🧵";
+    else if (name === "cellular") icon = "🛜";
+    else if (name === "offline_relay") icon = "📦";
+    return icon + (st === "up" ? "" : "❌");
+  }).join(" ");
+}
+
+const evts = (mcn.events || []);
+const evtRows = evts.slice(0, 10).map(e =>
+  `<div class="muted" style="margin:4px 0;">
+     <span class="mono">${esc(new Date(e.at_ts*1000).toLocaleString())}</span>
+     • <span class="mono">${esc(e.event_type)}</span>
+     • ${esc(e.summary)}
+   </div>`
+).join("") || `<div class="muted">no events yet</div>`;
+
+const transportBadges = transports.length
+  ? transports.map(transportBadge).join(" ")
+  : `<span class="muted">no transport data yet</span>`;
+
+  let bestStatus = "UNKNOWN";
+  let bestScore = 0;
+  for (const [svc, sdata] of Object.entries(trust)) {
+    const sc = Number(sdata.score || 0);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestStatus = sdata.status || "UNKNOWN";
+    }
+  }
+
+  const trustLines = Object.entries(trust).map(([svc, sdata]) => {
+    return `<div class="kv"><div class="muted">svc</div><div class="mono">${esc(svc)}</div>
+            <div class="muted">status</div><div><span class="pill ${esc(sdata.status)}">${esc(sdata.status)}</span></div>
+            <div class="muted">score</div><div>${esc(sdata.score)}</div></div><div class="sep"></div>
+            <div class="muted">why</div><div class="muted">${esc(sdata.explain || "")}</div>`;
+  }).join("");
+
+  const nowSec = data.now || Math.floor(Date.now()/1000);
+  const aboutRows = about.slice(0, 30).map(t =>
+  `<tr>
+    <td class="mono link" data-node="${t.sid}" title="${t.sid}">${short(t.sid)}</td>
+    <td>${t.cnf}</td>
+    <td class="mono">${esc(t.svc)}</td>
+    <td>${tsToLocal(t.ts)}</td>
+    <td>${expiryBadge(t.exp, nowSec)} <span class="muted mono" title="exp">${tsToLocal(t.exp)}</span></td>
+  </tr>`
+).join("");
+
+  const issuedRows = issued.slice(0, 30).map(t =>
+  `<tr>
+    <td class="mono link" data-node="${t.sub}" title="${t.sub}">${short(t.sub)}</td>
+    <td>${t.cnf}</td>
+    <td class="mono">${esc(t.svc)}</td>
+    <td>${tsToLocal(t.ts)}</td>
+    <td>${expiryBadge(t.exp, nowSec)} <span class="muted mono" title="exp">${tsToLocal(t.exp)}</span></td>
+  </tr>`
+).join("");
+
+function miniList(items, title) {
+  const rows = (items || []).slice(0, 8).map(x => {
+    const icons = transportIcons(nt[x.id]); // nt is the dict from g.neighbor_transports
+    return `
+      <div style="display:flex; justify-content:space-between; gap:10px; margin:4px 0;">
+        <div class="mono link" data-node="${x.id}" title="${x.id}">${short(x.id)}</div>
+        <div class="muted">w=${x.w}</div>
+        <div class="muted" title="neighbor transports">${icons || ""}</div>
+      </div>
+    `;
+  }).join("") || `<div class="muted">none</div>`;
+
+  return `
+    <div style="margin-top:10px;">
+      <div class="muted" style="margin-bottom:4px;">${esc(title)}</div>
+      ${rows}
+    </div>
+  `;
+}
+
+const miniMesh = `
+  ${miniList(top.out, "→ Outbound (this node → others)")}
+  ${miniList(top.in,  "← Inbound (others → this node)")}
+  <div class="muted" style="margin-top:10px;">Vouch-only</div>
+  ${miniList(top.out_vouch, "→ Outbound vouch")}
+  ${miniList(top.in_vouch,  "← Inbound vouch")}
+`;
+
+  body.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
+    <div class="mono" style="font-size:14px;">${short(idHex)}</div>
+    <button id="btnEditLabel" class="btn">Edit label</button>
+    </div>
+
+    <div id="labelForm" style="display:none; margin:10px 0; padding:10px; border:1px solid rgba(255,255,255,.10); border-radius:14px;">
+    <div class="muted" style="margin-bottom:6px;">Local label override (operator)</div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <input id="lfLabel" placeholder="label" style="flex:1; min-width:180px;" />
+      <input id="lfZone" placeholder="zone" style="width:140px;" />
+      <input id="lfRole" placeholder="role (number)" style="width:140px;" />
+      <button id="lfSave" class="btn">Save</button>
+    </div>
+    <div id="lfMsg" class="muted" style="margin-top:6px;"></div>
+    </div>
+
+    <div style="margin:8px 0;">
+      ${effBadges}
+    </div>
+
+    <div class="sep"></div>
+    <h2 style="font-size:14px;margin:0 0 6px 0;">MCN badges</h2>
+    <div style="margin:6px 0 8px 0;">
+    <span class="badge">health:${esc(data.health || "unknown")}</span>
+    ${mnode.last_seen_ts ? `<span class="badge">last:${esc(tsToLocal(mnode.last_seen_ts))}</span>` : ``}
+    </div>
+    <div class="muted" style="margin-bottom:4px;">Transports</div>
+    <div style="margin:6px 0 10px 0;">${transportBadges}</div>
+    <div class="muted" style="margin:8px 0 4px 0;">Topology</div>
+    <div style="margin:6px 0 10px 0;">${topoBadges}</div>
+
+    <div class="muted" style="margin:10px 0 4px 0;">Recent MCN events</div>
+    <div>${evtRows}</div>
+
+    <div class="sep"></div>
+    <h2 style="font-size:14px;margin:0 0 6px 0;">Mini mesh</h2>
+    <div>${miniMesh}</div>
+
+    <h2 style="font-size:14px;margin:10px 0 6px 0;">Observed neighbors</h2>
+    <div class="muted" style="margin-bottom:6px;">From reticulum beacons (peer-to-peer)</div>
+    ${obsRows}
+
+    <div class="kv">
+    <div class="muted">node</div>
+    <div class="mono">
+    ${esc(idHex)}
+    <span class="link muted" style="margin-left:8px;" id="copyNode">(copy)</span>
+    </div>
+    <div class="muted">best</div><div><span class="pill ${bestStatus}">${bestStatus}</span> <span class="muted">(${bestScore})</span></div>
+    <div class="muted">kam</div><div>${kam ? "yes" : "no"}</div>
+    ${kam ? `<div class="muted">label</div><div>${esc(kam.label || "")}</div>` : ""}
+    ${kam ? `<div class="muted">tags</div><div>${
+  (() => {
+    let zone = "", role = "", svc = [];
+    try {
+      const meta = JSON.parse(kam.meta_json||"{}");
+      zone = meta.zone || "";
+      role = (meta.role ?? "") === "" ? "" : String(meta.role);
+      svc = meta.svc || [];
+    } catch {}
+    const parts = [];
+    if (zone) parts.push(`<span class="badge">zone:${esc(zone)}</span>`);
+    if (role) parts.push(`<span class="badge">role:${esc(role)}</span>`);
+    if (svc.length) parts.push(`<span class="badge">svc:${esc(svc.join(","))}</span>`);
+    return parts.join(" ") || `<span class="muted">none</span>`;
+  })()
+  }</div>` : ""}
+    ${kam ? `<div class="muted">last_seen</div><div>${tsToLocal(kam.last_seen)}</div>` : ""}
+    ${kam ? `<div class="muted">kam_exp</div><div class="muted">${tsToLocal(kam.exp)}</div>` : ""}
+  </div>
+
+  <div class="sep"></div>
+
+  <h2 style="font-size:14px;margin:0 0 6px 0;">Trust by service</h2>
+  ${trustLines || `<div class="muted">No active trust records for this node.</div>`}
+
+  <h2 style="font-size:14px;margin:10px 0 6px 0;">Evidence timeline (TAMs about this node)</h2>
+  <div class="muted" style="margin-bottom:6px;">Shows freshness/expiry to support replay/recency awareness.</div>
+  <table>
+    <thead><tr><th>Signer</th><th>CNF</th><th>SVC</th><th>TS</th><th>Expiry</th></tr></thead>
+    <tbody>${aboutRows || `<tr><td colspan="5" class="muted">None</td></tr>`}</tbody>
+  </table>
+
+  <h2 style="font-size:14px;margin:10px 0 6px 0;">Assertions issued by this node</h2>
+  <table>
+    <thead><tr><th>Subject</th><th>CNF</th><th>SVC</th><th>TS</th><th>Expiry</th></tr></thead>
+    <tbody>${issuedRows || `<tr><td colspan="5" class="muted">None</td></tr>`}</tbody>
+  </table>
+
+  ${kam && kam.meta_json ? `<h2 style="font-size:14px;margin:10px 0 6px 0;">KAM meta (raw)</h2><pre>${esc(kam.meta_json)}</pre>` : ""}
+`;
+
+const btn = document.getElementById("copyNode");
+if (btn) {
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(idHex);
+      btn.textContent = "(copied)";
+      setTimeout(() => btn.textContent = "(copy)", 800);
+    } catch {}
+  });
+}
+
+// --- Local label override wiring ---
+const editBtn = body.querySelector("#btnEditLabel");
+const form = body.querySelector("#labelForm");
+const msg = body.querySelector("#lfMsg");
+
+editBtn?.addEventListener("click", () => {
+  form.style.display = (form.style.display === "none" ? "block" : "none");
+});
+
+const ovr = data.label_override || {};
+body.querySelector("#lfLabel").value = ovr.label || "";
+body.querySelector("#lfZone").value  = ovr.zone || "";
+body.querySelector("#lfRole").value  = (ovr.role === null || ovr.role === undefined) ? "" : String(ovr.role);
+
+body.querySelector("#lfSave")?.addEventListener("click", async () => {
+  const label = body.querySelector("#lfLabel").value.trim();
+  const zone  = body.querySelector("#lfZone").value.trim();
+  const roleRaw = body.querySelector("#lfRole").value.trim();
+  const role = roleRaw === "" ? null : Number(roleRaw);
+
+  msg.textContent = "Saving...";
+  const res = await fetch(API + "/label/" + idHex, {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({
+      label: label || null,
+      zone: zone || null,
+      role: Number.isFinite(role) ? role : null
+    })
+  }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+
+  if (!res.ok) {
+    msg.textContent = "Error: " + (res.error || "save_failed");
+    return;
+  }
+
+  msg.textContent = "Saved.";
+
+  // refresh this drawer
+  await openNode(idHex);
+
+  // refresh subjects list if you have it
+  if (typeof refreshSubjects === "function") {
+    await refreshSubjects();
+  }
+});
+
+  // wire links inside drawer
+  body.querySelectorAll("[data-node]").forEach(el => {
+    el.addEventListener("click", () => {
+      pauseAuto(); // prevent auto-refresh from stomping our selection while we click around
+      openNode(el.getAttribute("data-node"));
+    });
+  });
+  } finally {
+  IN_OPENNODE = false;
+  }
+}
+function startEvents() {
+  const es = new EventSource(API + "/events");
+
+  es.onopen = () => {
+    // console.log("SSE open");
+  };
+
+  es.onerror = () => {
+    // This will fire during reloads/restarts; EventSource auto-reconnects.
+    // console.log("SSE error (will retry)");
+  };
+
+  es.onmessage = async (ev) => {
+    try {
+      const evt = JSON.parse(ev.data);
+      if (evt.type === "KAM" || evt.type === "TAM" || evt.type === "TRANSPORT" || evt.type === "MCN_NODE") {
+        await refreshMcnNodes();
+        await refreshSubjects();
+        await refreshGraph();
+        await refreshObservedStats();
+        const pinned = getHashNode();
+        if (pinned) openNode(pinned);
+      }
+    } catch {}
+  };
+}
+
+setInterval(() => {
+  if (typeof refreshMcnNodes === "function") refreshMcnNodes();
+}, 2500);
+
+document.getElementById("closeBtn").addEventListener("click", () => {
+  document.getElementById("detailBody").innerHTML = "";
+  document.getElementById("meshmap").innerHTML =
+    `<div class="muted">Select a node to view the mesh map.</div>`;
+  clearHash();
+});
+document.addEventListener("input", (e) => {
+  if (e.target && (e.target.id === "q")) renderSubjects();
+  if (e.target && e.target.id === "q_mcn") renderMcnNodes();
+});
+document.addEventListener("change", (e) => {
+  if (e.target && (e.target.id === "sort")) renderSubjects();
+});
+
+function wireDrawerAutoPause() {
+  const drawer = document.getElementById("drawer");
+  if (!drawer) return;
+
+  // any interaction with the drawer pauses auto refresh
+  const bump = () => pauseAuto(10000); // 10s feels good
+
+  drawer.addEventListener("scroll", bump, { passive: true });
+  drawer.addEventListener("wheel", bump, { passive: true });
+  drawer.addEventListener("mousemove", bump, { passive: true });
+  drawer.addEventListener("touchstart", bump, { passive: true });
+  drawer.addEventListener("keydown", bump);
+  drawer.addEventListener("click", bump);
+}
+
+loadAll();
+startEvents();
+</script>
+</body>
+</html>
+"""

@@ -1,0 +1,963 @@
+# ingest_api.py
+from __future__ import annotations
+
+import time
+import asyncio
+
+from typing import Optional
+from pydantic import BaseModel
+
+import cbor2
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from replay_guard import ReplayGuard
+from kam_v1 import KAM, verify_kam
+from tam_v1 import TAM, verify_tam
+
+from keyring_store import KeyringStore
+from tam_store_sqlite import TAMStoreSQLite
+
+from fastapi.responses import HTMLResponse
+from ui import UI_HTML
+
+from collections import deque
+
+from mcn_schema import (
+    ensure_mcn_schema,
+    upsert_node_seen,
+    add_event,
+    upsert_transport_last,
+)
+
+
+EVENTS = deque(maxlen=2000)
+EVENT_WAITERS = set()
+EVENT_LOCK = asyncio.Lock()
+
+app = FastAPI(title="MCN Control Plane", version="0.1")
+
+# DB files (we are using ONE database file)
+DB_PATH = "mcn.db"
+
+keyring_store = KeyringStore(DB_PATH)
+def ensure_labels_db():
+    keyring_store.db.execute("""
+    CREATE TABLE IF NOT EXISTS labels (
+      sub       BLOB PRIMARY KEY,
+      label     TEXT,
+      zone      TEXT,
+      role      INTEGER,
+      updated_ts INTEGER NOT NULL
+    );
+    """)
+    keyring_store.db.execute("CREATE INDEX IF NOT EXISTS idx_labels_updated ON labels(updated_ts);")
+    keyring_store.db.commit()
+
+ensure_labels_db()
+ensure_mcn_schema(keyring_store.db)
+tam_store = TAMStoreSQLite(DB_PATH)
+
+# Replay protection (in-memory)
+replay = ReplayGuard(max_ids=20000)
+
+# Message type values
+TYPE_TAM = 1
+TYPE_KAM = 2
+
+# Simple in-memory event bus (SSE)
+event_queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=2000)
+
+def emit(evt: dict) -> None:
+    # best-effort; drop if queue full
+    try:
+        event_queue.put_nowait(evt)
+    except Exception:
+        pass
+
+def get_transport_summary(db, node_ids: list[bytes]):
+    if not node_ids:
+        return {}
+
+    qmarks = ",".join("?" for _ in node_ids)
+    rows = db.execute(f"""
+      SELECT node_id, transport, status, source
+      FROM mcn_transport_last
+      WHERE node_id IN ({qmarks})
+    """, node_ids).fetchall()
+
+    out = {}
+    for nid, transport, status, source in rows:
+        d = out.setdefault(nid.hex(), [])
+        d.append({
+            "transport": transport,
+            "status": status,
+            "source": source,
+        })
+    return out
+
+def derive_health(node, transports, now_ts):
+    if not node or not node.get("last_seen_ts"):
+        return "unknown"
+
+    age = now_ts - node["last_seen_ts"]
+    if age > 300:
+        return "offline"
+
+    if any(t["status"] == "up" for t in transports):
+        return "online"
+
+    return "degraded"
+
+@app.get("/health")
+def health():
+    return {
+        "ok": True,
+        "time": int(time.time()),
+        "kam_count": keyring_store.count(),
+    }
+
+
+from fastapi.responses import StreamingResponse
+import json
+
+@app.get("/events")
+async def events():
+    async def gen():
+        # Helpful headers: see below
+        yield 'retry: 1500\n'  # client reconnect delay (ms)
+        yield 'event: hello\ndata: {"ok":true}\n\n'
+
+        # keepalive ping every ~20s even if no events
+        last_ping = time.time()
+
+        while True:
+            try:
+                evt = await asyncio.wait_for(event_queue.get(), timeout=20)
+                yield f"data: {json.dumps(evt)}\n\n"
+
+                # drain burst
+                while True:
+                    try:
+                        evt2 = event_queue.get_nowait()
+                        yield f"data: {json.dumps(evt2)}\n\n"
+                    except Exception:
+                        break
+
+            except asyncio.TimeoutError:
+                # keepalive ping (prevents some proxies from closing idle SSE)
+                yield "event: ping\ndata: {}\n\n"
+
+            await asyncio.sleep(0)
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",  # helps if behind nginx someday
+    }
+    return StreamingResponse(gen(), media_type="text/event-stream", headers=headers)
+
+@app.post("/ingest")
+async def ingest(request: Request):
+    """
+    Accept raw CBOR bytes containing either a KAM or TAM.
+    We first parse the CBOR dict to read 't' then decode and verify accordingly.
+    """
+    blob = await request.body()
+    if not blob:
+        return JSONResponse({"ok": False, "error": "empty_body"}, status_code=400)
+
+    # Peek type
+    try:
+        m = cbor2.loads(blob)
+        if not isinstance(m, dict):
+            return JSONResponse({"ok": False, "error": "not_cbor_map"}, status_code=400)
+        msg_type = m.get("t")
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"cbor_parse_failed: {e}"}, status_code=400)
+
+    # --- KAM ---
+    if msg_type == TYPE_KAM:
+        try:
+            kam = KAM.decode(blob)
+        except Exception as e:
+            return JSONResponse({"ok": False, "kind": "KAM", "error": f"kam_decode_failed: {e}"}, status_code=400)
+
+        d = replay.check(msg_id=kam.id, ts=kam.ts, exp=kam.exp)
+        if not d.ok:
+            return JSONResponse({"ok": False, "kind": "KAM", "error": d.reason}, status_code=400)
+
+        if not verify_kam(kam):
+            return JSONResponse({"ok": False, "kind": "KAM", "error": "bad_sig_or_kid"}, status_code=400)
+
+        ok, reason, kid = keyring_store.ingest_kam_bytes(blob)
+        if ok:
+            evt = {"type": "KAM", "kid": kid.hex() if kid else None, "reason": reason, "ts": int(time.time())}
+            emit(evt)
+            print("EMIT", evt)
+        if ok and kid:
+            now_ts = int(time.time())
+            upsert_node_seen(keyring_store.db, kid, now_ts, state="online")
+            add_event(keyring_store.db, kid, "kam_ingested", "KAM ingested", now_ts)
+            keyring_store.db.commit()
+        return {"ok": ok, "kind": "KAM", "reason": reason, "kid": kid.hex() if kid else None}
+
+    # --- TAM ---
+    if msg_type == TYPE_TAM:
+        try:
+            tam = TAM.decode(blob)
+        except Exception as e:
+            return JSONResponse({"ok": False, "kind": "TAM", "error": f"tam_decode_failed: {e}"}, status_code=400)
+
+        d = replay.check(msg_id=tam.id, ts=tam.ts, exp=tam.exp)
+        if not d.ok:
+            return JSONResponse({"ok": False, "kind": "TAM", "error": d.reason}, status_code=400)
+
+        pub = keyring_store.resolve_pubkey(tam.sid)
+        if pub is None:
+            return JSONResponse({"ok": False, "kind": "TAM", "error": "unknown_signer_kam"}, status_code=400)
+
+        if not verify_tam(tam, pub):
+            return JSONResponse({"ok": False, "kind": "TAM", "error": "bad_sig"}, status_code=400)
+
+        tam_store.put(tam)
+        now_ts = int(time.time())
+        upsert_node_seen(keyring_store.db, tam.sid, now_ts, state="online")
+        upsert_node_seen(keyring_store.db, tam.sub, now_ts, state="online")
+        add_event(keyring_store.db, tam.sub, "tam_about", f"TAM about node from {tam.sid.hex()[:8]}", now_ts)
+        keyring_store.db.commit()
+        emit({
+            "type": "TAM",
+            "sid": tam.sid.hex(),
+            "sub": tam.sub.hex(),
+            "ct": tam.ct,
+            "sc": tam.sc,
+            "cnf": tam.cnf,
+            "ts": int(time.time()),
+        })
+
+        return {
+            "ok": True,
+            "kind": "TAM",
+            "sid": tam.sid.hex(),
+            "sub": tam.sub.hex(),
+            "ct": tam.ct,
+            "sc": tam.sc,
+            "cnf": tam.cnf,
+        }
+
+    return JSONResponse({"ok": False, "error": "unknown_type", "t": msg_type}, status_code=400)
+
+
+@app.get("/kam/{kid_hex}")
+def get_kam(kid_hex: str):
+    try:
+        kid = bytes.fromhex(kid_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
+
+    blob = keyring_store.get_kam_blob(kid)
+    if blob is None:
+        return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+
+    return Response(content=blob, media_type="application/cbor")
+
+
+@app.get("/tam/recent")
+def tam_recent(limit: int = 50):
+    limit = max(1, min(int(limit), 500))
+    out = []
+    for _id, blob in tam_store.iter_recent(limit=limit):
+        out.append({"id": _id.hex(), "size": len(blob)})
+    return {"ok": True, "items": out}
+
+@app.get("/trust/{sub_hex}")
+def trust(sub_hex: str, limit: int = 500):
+    try:
+        sub = bytes.fromhex(sub_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
+
+    nowi = int(time.time())
+    limit = max(1, min(int(limit), 2000))
+
+    rows = tam_store.list_active_for_subject(sub, now_epoch=nowi, limit=limit)
+
+    # service -> sum(confidence) and evidence list
+    svc_map = {}
+
+    for ts, exp, sc, ct, sid, cnf, svc in rows:
+        svc_key = "global" if svc is None else str(int(svc))
+        entry = svc_map.setdefault(svc_key, {"vouch_sum": 0, "evidence": []})
+
+        # v1: only count VOUCH (ct == 0 in our current code)
+        if int(ct) == 0:
+            entry["vouch_sum"] += int(cnf)
+
+        # keep evidence small but useful
+        if len(entry["evidence"]) < 10:
+            entry["evidence"].append({
+                "ts": int(ts),
+                "exp": int(exp),
+                "ct": int(ct),
+                "sc": int(sc),
+                "sid": sid.hex(),
+                "cnf": int(cnf),
+            })
+
+    # compute status per service
+    trust_out = {}
+    for svc_key, data in svc_map.items():
+        s = int(data.get("vouch_sum", 0))
+        evi = list(data.get("evidence", []))
+
+        count = len(evi)
+        unique_signers = len({e.get("sid") for e in evi if e.get("sid")})
+
+        # signer score rollup (sum of cnf per signer)
+        signer_scores = {}
+        for e in evi:
+            sid = e.get("sid")
+            if not sid:
+                continue
+            signer_scores[sid] = signer_scores.get(sid, 0) + int(e.get("cnf", 0))
+
+        top = sorted(signer_scores.items(), key=lambda kv: kv[1], reverse=True)[:10]
+        top_signers = [{"sid": sid, "score": score} for sid, score in top]
+
+        trust_out[svc_key] = {
+            "status": "TRUSTED" if s >= 100 else "UNKNOWN",
+            "score": s,
+            "threshold": 100,
+            "explain": f"{count} vouch(es), total confidence {s}, from {unique_signers} signer(s)",
+            "signers": {
+                "unique": unique_signers,
+                "top": top_signers,
+            },
+            "evidence": evi,
+        }
+
+    return {"ok": True, "sub": sub_hex, "services": trust_out, "now": nowi}
+
+@app.get("/subjects")
+def subjects(limit: int = 50, enrich: int = 0):
+    nowi = int(time.time())
+    limit = max(1, min(int(limit), 2000))
+
+    rows = tam_store.list_active_subjects(now_epoch=nowi, limit=limit)
+
+    items = []
+    for sub, last_ts, tam_count in rows:
+        sub_hex = sub.hex()
+
+        # Reuse our trust logic by calling the trust evaluator inline (cheap enough for now)
+        trust_json = trust(sub_hex, limit=500)
+        services = trust_json.get("services", {}) if isinstance(trust_json, dict) else {}
+
+        # Flatten a simple “best” status for UI list
+        best_status = "UNKNOWN"
+        best_score = 0
+        for svc_key, sdata in services.items():
+            sc = int(sdata.get("score", 0))
+            if sc > best_score:
+                best_score = sc
+                best_status = sdata.get("status", "UNKNOWN")
+
+        item = {
+            "sub": sub_hex,
+            "last_ts": last_ts,
+            "tam_count": tam_count,
+            "best_status": best_status,
+            "best_score": best_score,
+            "services": services,
+        }
+
+        if enrich:
+            kam_row = keyring_store.get_kam_row(bytes.fromhex(sub_hex))
+            if kam_row:
+                item["label"] = kam_row.get("label")
+                item["meta_json"] = kam_row.get("meta_json")
+                try:
+                    meta = json.loads(kam_row.get("meta_json") or "{}")
+                except Exception:
+                    meta = {}
+                item["zone"] = meta.get("zone")
+                item["role"] = meta.get("role")
+
+        ovr = keyring_store.get_label_override(bytes.fromhex(sub_hex))
+        if ovr:
+            if ovr.get("label") is not None:
+                item["label"] = ovr["label"]
+            if ovr.get("zone") is not None:
+                item["zone"] = ovr["zone"]
+            if ovr.get("role") is not None:
+                item["role"] = ovr["role"]
+            item["label_override"] = True
+        else:
+            item["label_override"] = False
+
+        items.append(item)
+
+    return {"ok": True, "now": nowi, "items": items}
+
+@app.get("/node/{id_hex}")
+def node(id_hex: str, limit: int = 200):
+    try:
+        kid = bytes.fromhex(id_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
+
+    nowi = int(time.time())
+    limit = max(1, min(int(limit), 2000))
+
+    kam = keyring_store.get_kam_meta(kid)
+
+    # Trust about this node (subject)
+    trust_json = trust(id_hex, limit=500)
+    services = trust_json.get("services", {}) if isinstance(trust_json, dict) else {}
+
+    # Recent TAMs ABOUT this node
+    about_rows = tam_store.list_active_for_subject_full(kid, now_epoch=nowi, limit=limit)
+    about = []
+    for ts, exp, sc, ct, sid, sub, cnf, svc in about_rows:
+        about.append({
+            "ts": int(ts),
+            "exp": int(exp),
+            "sc": int(sc),
+            "ct": int(ct),
+            "sid": sid.hex(),
+            "sub": sub.hex(),
+            "cnf": int(cnf),
+            "svc": "global" if svc is None else str(int(svc)),
+        })
+
+    # Recent TAMs ISSUED BY this node (if it’s an operator / signer)
+    by_rows = tam_store.list_active_for_signer(kid, now_epoch=nowi, limit=limit)
+    issued = []
+    for ts, exp, sc, ct, sid, sub, cnf, svc in by_rows:
+        issued.append({
+            "ts": int(ts),
+            "exp": int(exp),
+            "sc": int(sc),
+            "ct": int(ct),
+            "sid": sid.hex(),
+            "sub": sub.hex(),
+            "cnf": int(cnf),
+            "svc": "global" if svc is None else str(int(svc)),
+        })
+
+    # --- local label overrides + effective display (for UI convenience) ---
+    ovr = keyring_store.get_label_override(bytes.fromhex(id_hex))
+
+    eff = {"label": None, "zone": None, "role": None}
+
+    # from KAM (if exists)
+    if kam:
+        eff["label"] = kam.get("label")
+        try:
+            meta = json.loads(kam.get("meta_json") or "{}")
+        except Exception:
+            meta = {}
+        eff["zone"] = meta.get("zone")
+        eff["role"] = meta.get("role")
+
+    # apply operator overrides (if exists)
+    if ovr:
+        if ovr.get("label") is not None:
+            eff["label"] = ovr["label"]
+        if ovr.get("zone") is not None:
+            eff["zone"] = ovr["zone"]
+        if ovr.get("role") is not None:
+            eff["role"] = ovr["role"]
+
+    # MCN spine: node + transports + events
+    mrow = keyring_store.db.execute("""
+        SELECT first_seen_ts, last_seen_ts, last_state, pinned, trust_tier, owner_type, tags_json, notes
+        FROM mcn_node WHERE node_id = ?;
+    """, (kid,)).fetchone()
+
+    mcn_node = None
+    if mrow:
+        mcn_node = {
+            "first_seen_ts": mrow[0],
+            "last_seen_ts": mrow[1],
+            "last_state": mrow[2],
+            "pinned": bool(mrow[3]),
+            "trust_tier": mrow[4],
+            "owner_type": mrow[5],
+            "tags_json": mrow[6],
+            "notes": mrow[7],
+    }
+
+    trows = keyring_store.db.execute("""
+        SELECT transport, status, quality, latency_ms, hop_count, last_seen_ts, meta_json
+        FROM mcn_transport_last
+        WHERE node_id = ?
+        ORDER BY transport ASC;
+    """, (kid,)).fetchall()
+
+    transports = [{
+        "transport": r[0],
+        "status": r[1],
+        "quality": r[2],
+        "latency_ms": r[3],
+        "hop_count": r[4],
+        "last_seen_ts": r[5],
+        "meta_json": r[6],
+    } for r in trows]
+    
+    # Observed neighbors (peer-to-peer) from reticulum adjacency
+    obs_rows = keyring_store.db.execute("""
+        SELECT b_node_id, last_seen_ts, COALESCE(hops, 0)
+        FROM mcn_rns_adj
+        WHERE a_node_id=?
+        ORDER BY last_seen_ts DESC
+        LIMIT 50
+    """, (kid,)).fetchall()
+
+    observed_neighbors = [{
+        "id": r[0].hex(),
+        "last_ts": int(r[1]),
+        "hops": int(r[2]) if r[2] is not None else 0
+    } for r in obs_rows]
+
+    erows = keyring_store.db.execute("""
+        SELECT event_type, severity, at_ts, actor_type, summary, details_json
+        FROM mcn_event
+        WHERE node_id = ?
+        ORDER BY at_ts DESC
+        LIMIT 50;
+    """, (kid,)).fetchall()
+
+    events = [{
+        "event_type": r[0],
+        "severity": r[1],
+        "at_ts": r[2],
+        "actor_type": r[3],
+        "summary": r[4],
+        "details_json": r[5],
+    } for r in erows]
+
+    return {
+        "ok": True,
+        "now": nowi,
+        "node": id_hex,
+        "kam": kam,
+        "label_override": ovr,
+        "effective": eff,
+        "trust": services,
+        "tams_about": about,
+        "tams_issued": issued,
+        "mcn": {"node": mcn_node, "transports": transports, "events": events},
+        "health": derive_health(mcn_node, transports, nowi),
+        "observed": {"neighbors": observed_neighbors},
+    }
+
+@app.get("/graph")
+def graph(limit: int = 5000):
+    nowi = int(time.time())
+    limit = max(1, min(int(limit), 50000))
+
+    rows = tam_store.list_edges_active(now_epoch=nowi, limit=limit)
+
+    # Aggregate edges
+    edges = {}
+    nodes = set()
+
+    for sid, sub, ct, cnf, svc, ts, exp in rows:
+        sid_hex = sid.hex()
+        sub_hex = sub.hex()
+        nodes.add(sid_hex)
+        nodes.add(sub_hex)
+
+        svc_key = "global" if svc is None else str(int(svc))
+        ct_i = int(ct)
+        cnf_i = int(cnf)
+
+        key = (sid_hex, sub_hex, svc_key, ct_i)
+        e = edges.get(key)
+        if e is None:
+            edges[key] = {
+                "from": sid_hex,
+                "to": sub_hex,
+                "svc": svc_key,
+                "ct": ct_i,
+                "weight": cnf_i,
+                "last_ts": int(ts),
+            }
+        else:
+            e["weight"] += cnf_i
+            if int(ts) > e["last_ts"]:
+                e["last_ts"] = int(ts)
+
+    return {
+        "ok": True,
+        "now": nowi,
+        "nodes": [{"id": n} for n in nodes],
+        "edges": list(edges.values()),
+    }
+
+@app.get("/graph_observed")
+def graph_observed(limit: int = 5000, undirected: int = 1):
+    nowi = int(time.time())
+    limit = max(1, min(int(limit), 50000))
+
+    rows = keyring_store.db.execute("""
+      SELECT a_node_id, b_node_id, last_seen_ts,
+             COALESCE(quality, 0) as quality,
+             COALESCE(hops, 0)    as hops
+      FROM mcn_rns_adj
+      ORDER BY last_seen_ts DESC
+      LIMIT ?
+    """, (limit,)).fetchall()
+
+    edges = {}
+    nodes = set()
+
+    for a, b, last_ts, quality, hops in rows:
+        a_hex = a.hex()
+        b_hex = b.hex()
+        nodes.add(a_hex)
+        nodes.add(b_hex)
+
+        # Undirected: canonicalize endpoints
+        if undirected:
+            u, v = (a_hex, b_hex) if a_hex <= b_hex else (b_hex, a_hex)
+        else:
+            u, v = a_hex, b_hex
+
+        # Weight heuristic v1: closer hops + optional quality
+        hops_i = int(hops) if hops is not None else 0
+        q_i = int(quality) if quality is not None else 0
+        w = int(max(1, (100 / max(1, hops_i)) + q_i))
+
+        key = (u, v, "reticulum", 999)
+        e = edges.get(key)
+        if e is None:
+            edges[key] = {
+                "from": u,
+                "to": v,
+                "svc": "reticulum",
+                "ct": 999,         # observed edge
+                "weight": w,
+                "last_ts": int(last_ts),
+                "hops": hops_i,
+                "quality": q_i,
+            }
+        else:
+            # combine weights, keep freshest timestamp, keep best (lowest) hop count
+            e["weight"] += w
+            if int(last_ts) > int(e["last_ts"]):
+                e["last_ts"] = int(last_ts)
+            if hops_i and (e.get("hops") in (None, 0) or hops_i < e["hops"]):
+                e["hops"] = hops_i
+            if q_i > int(e.get("quality", 0)):
+                e["quality"] = q_i
+
+    return {
+        "ok": True,
+        "now": nowi,
+        "nodes": [{"id": n} for n in nodes],
+        "edges": list(edges.values()),
+    }
+
+@app.get("/label/{sub_hex}")
+def get_label(sub_hex: str):
+    try:
+        sub = bytes.fromhex(sub_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
+    row = keyring_store.get_label_override(sub)
+    return {"ok": True, "sub": sub_hex, "label": row}
+
+from pydantic import BaseModel
+from typing import Optional
+
+class LabelIn(BaseModel):
+    label: Optional[str] = None
+    zone: Optional[str] = None
+    role: Optional[int] = None
+
+@app.post("/label/{sub_hex}")
+def set_label(sub_hex: str, body: LabelIn):
+    try:
+        sub = bytes.fromhex(sub_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
+
+    # normalize empty strings -> None
+    label = (body.label or "").strip() or None
+    zone = (body.zone or "").strip() or None
+    role = body.role
+
+    ts = keyring_store.set_label_override(sub, label, zone, role)
+    emit({"type": "LABEL", "sub": sub_hex, "label": label, "zone": zone, "role": role, "ts": ts})
+    return {"ok": True, "sub": sub_hex, "updated_ts": ts}
+@app.post("/admin/backfill_nodes")
+def backfill_nodes():
+    now_ts = int(time.time())
+
+    # gather distinct node ids from tam + kam
+    # NOTE: use keyring_store.db (same file) but tam_store has its own connection.
+    # We'll query through keyring_store.db to avoid cross-connection visibility timing.
+    rows = keyring_store.db.execute("SELECT DISTINCT sid FROM tam").fetchall()
+    rows += keyring_store.db.execute("SELECT DISTINCT sub FROM tam").fetchall()
+    rows += keyring_store.db.execute("SELECT DISTINCT kid FROM kam").fetchall()
+
+    seen = set()
+    count = 0
+    for (b,) in rows:
+        if not b or b in seen:
+            continue
+        seen.add(b)
+        upsert_node_seen(keyring_store.db, b, now_ts, state="unknown")
+        count += 1
+
+    add_event(keyring_store.db, None, "backfill", f"Backfilled {count} nodes", now_ts)
+    keyring_store.db.commit()
+
+    return {"ok": True, "nodes_backfilled": count}
+
+from typing import Optional
+
+class TransportIn(BaseModel):
+    transport: str
+    status: str
+    quality: Optional[int] = None
+    latency_ms: Optional[int] = None
+    hop_count: Optional[int] = None
+    meta: Optional[dict] = None
+
+@app.post("/admin/node/{sub_hex}/transport")
+def set_transport(sub_hex: str, body: TransportIn):
+    try:
+        sub = bytes.fromhex(sub_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
+
+    now_ts = int(time.time())
+    upsert_node_seen(keyring_store.db, sub, now_ts, state="online")
+    upsert_transport_last(
+        keyring_store.db,
+        sub,
+        transport=body.transport,
+        status=body.status,
+        now_ts=now_ts,
+        quality=body.quality,
+        latency_ms=body.latency_ms,
+        hop_count=body.hop_count,
+        meta=body.meta,
+        source="operator",
+    )
+    add_event(keyring_store.db, sub, "transport_set", f"Transport {body.transport} => {body.status}", now_ts, actor_type="operator")
+    keyring_store.db.commit()
+    return {"ok": True}
+
+@app.get("/node/{id_hex}/graph")
+def node_graph(id_hex: str, limit: int = 5000):
+    try:
+        nid = bytes.fromhex(id_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
+
+    nowi = int(time.time())
+    limit = max(1, min(int(limit), 50000))
+
+    rows = tam_store.list_edges_active(now_epoch=nowi, limit=limit)
+
+    # inbound/outbound aggregation
+    out_map = {}   # neighbor -> weight (all edges)
+    in_map  = {}
+    out_vouch = {}
+    in_vouch  = {}
+
+    total_out = 0
+    total_in = 0
+    total_out_v = 0
+    total_in_v = 0
+
+    for sid, sub, ct, cnf, svc, ts, exp in rows:
+        cnf_i = int(cnf)
+        ct_i = int(ct)
+
+        # outbound: nid -> sub
+        if sid == nid:
+            total_out += cnf_i
+            k = sub
+            out_map[k] = out_map.get(k, 0) + cnf_i
+            if ct_i == 0:  # VOUCH
+                total_out_v += cnf_i
+                out_vouch[k] = out_vouch.get(k, 0) + cnf_i
+
+        # inbound: sid -> nid
+        if sub == nid:
+            total_in += cnf_i
+            k = sid
+            in_map[k] = in_map.get(k, 0) + cnf_i
+            if ct_i == 0:  # VOUCH
+                total_in_v += cnf_i
+                in_vouch[k] = in_vouch.get(k, 0) + cnf_i
+
+    def top_n(m: dict[bytes,int], n: int = 10):
+        items = sorted(m.items(), key=lambda kv: kv[1], reverse=True)[:n]
+        return [{"id": k.hex(), "w": v} for k, v in items]
+
+    # ---- compute top lists once ----
+    top_out = top_n(out_map, 8)
+    top_in = top_n(in_map, 8)
+    top_out_v = top_n(out_vouch, 8)
+    top_in_v = top_n(in_vouch, 8)
+
+    # ---- collect neighbor ids from those lists ----
+    neighbor_ids: set[bytes] = set()
+    for lst in (top_out, top_in, top_out_v, top_in_v):
+        for x in lst:
+            try:
+                neighbor_ids.add(bytes.fromhex(x["id"]))
+            except Exception:
+                pass
+
+    # ---- look up neighbor transports ----
+    neighbor_transports = get_transport_summary(keyring_store.db, list(neighbor_ids))
+
+    return {
+        "ok": True,
+        "node": id_hex,
+        "now": nowi,
+        "counts": {
+            "peers_all": len(set(out_map.keys()) | set(in_map.keys())),
+            "out_peers": len(out_map),
+            "in_peers": len(in_map),
+            "peers_vouch": len(set(out_vouch.keys()) | set(in_vouch.keys())),
+            "out_vouch_peers": len(out_vouch),
+            "in_vouch_peers": len(in_vouch),
+        },
+        "weights": {
+            "out_total": total_out,
+            "in_total": total_in,
+            "out_vouch_total": total_out_v,
+            "in_vouch_total": total_in_v,
+        },
+        "top": {
+            "out": top_out,
+            "in": top_in,
+            "out_vouch": top_out_v,
+            "in_vouch": top_in_v,
+        },
+        "neighbor_transports": neighbor_transports,
+    }
+
+@app.get("/mcn/nodes")
+def mcn_nodes(limit: int = 200):
+    limit = max(1, min(int(limit), 2000))
+    nowi = int(time.time())
+
+    rows = keyring_store.db.execute("""
+      SELECT node_id, last_seen_ts, last_state, trust_tier, owner_type, pinned, updated_ts
+      FROM mcn_node
+      ORDER BY COALESCE(last_seen_ts, 0) DESC
+      LIMIT ?
+    """, (limit,)).fetchall()
+
+    items = []
+    for node_id, last_seen_ts, last_state, trust_tier, owner_type, pinned, updated_ts in rows:
+        trows = keyring_store.db.execute("""
+          SELECT transport, status, quality, latency_ms, hop_count, source, last_seen_ts
+          FROM mcn_transport_last
+          WHERE node_id=?
+          ORDER BY transport ASC
+        """, (node_id,)).fetchall()
+
+        transports = [{
+          "transport": r[0],
+          "status": r[1],
+          "quality": r[2],
+          "latency_ms": r[3],
+          "hop_count": r[4],
+          "source": r[5],
+          "last_seen_ts": r[6],
+        } for r in trows]
+
+        items.append({
+            "node_id": node_id.hex(),
+            "last_seen_ts": int(last_seen_ts) if last_seen_ts is not None else None,
+            "state": last_state,
+            "trust_tier": trust_tier,
+            "owner_type": owner_type,
+            "pinned": int(pinned),
+            "updated_ts": int(updated_ts),
+            "transports": transports,
+        })
+
+    return {"ok": True, "now": nowi, "items": items}
+
+@app.get("/observed/stats")
+def observed_stats(limit: int = 5000):
+    limit = max(1, min(int(limit), 50000))
+    rows = keyring_store.db.execute("""
+      SELECT a_node_id, COUNT(*) as deg, MAX(last_seen_ts) as last_ts
+      FROM mcn_rns_adj
+      GROUP BY a_node_id
+      ORDER BY deg DESC
+      LIMIT ?
+    """, (limit,)).fetchall()
+
+    items = [{"id": r[0].hex(), "deg": int(r[1]), "last_ts": int(r[2])} for r in rows]
+    return {"ok": True, "items": items}
+
+from collections import deque
+
+@app.get("/observed/path")
+def observed_path(a: str, b: str, max_hops: int = 10):
+    try:
+        a_id = bytes.fromhex(a)
+        b_id = bytes.fromhex(b)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
+
+    max_hops = max(1, min(int(max_hops), 30))
+
+    # Build adjacency (fast enough for now; later we can cache)
+    rows = keyring_store.db.execute("""
+      SELECT a_node_id, b_node_id
+      FROM mcn_rns_adj
+    """).fetchall()
+
+    adj = {}
+    for x, y in rows:
+        adj.setdefault(x, set()).add(y)
+
+    # BFS
+    q = deque([a_id])
+    prev = {a_id: None}
+    depth = {a_id: 0}
+
+    while q:
+        cur = q.popleft()
+        if cur == b_id:
+            break
+        if depth[cur] >= max_hops:
+            continue
+        for nxt in adj.get(cur, ()):
+            if nxt in prev:
+                continue
+            prev[nxt] = cur
+            depth[nxt] = depth[cur] + 1
+            q.append(nxt)
+
+    if b_id not in prev:
+        return {"ok": True, "found": False, "path": []}
+
+    # reconstruct
+    path = []
+    cur = b_id
+    while cur is not None:
+        path.append(cur.hex())
+        cur = prev[cur]
+    path.reverse()
+
+    return {"ok": True, "found": True, "path": path}
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return UI_HTML
