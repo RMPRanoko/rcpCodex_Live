@@ -1,0 +1,16 @@
+# Python environment
+venv/
+.env/
+__pycache__/
+*.py[cod]
+
+# Node/Javascript
+node_modules/
+
+# Logs and databases
+*.log
+*.sqlite3
+
+# OS specific
+.DS_Store
+.vscode/
