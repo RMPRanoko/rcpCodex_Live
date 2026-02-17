@@ -29,7 +29,7 @@ from mcn_schema import (
     add_event,
     upsert_transport_last,
 )
-
+from rooms_schema import ensure_rooms_schema
 
 EVENTS = deque(maxlen=2000)
 EVENT_WAITERS = set()
@@ -56,6 +56,7 @@ def ensure_labels_db():
 
 ensure_labels_db()
 ensure_mcn_schema(keyring_store.db)
+ensure_rooms_schema(keyring_store.db)
 tam_store = TAMStoreSQLite(DB_PATH)
 
 # Replay protection (in-memory)
@@ -108,6 +109,31 @@ def derive_health(node, transports, now_ts):
         return "online"
 
     return "degraded"
+
+import json
+import hashlib
+from typing import Any
+
+def _now() -> int:
+    return int(time.time())
+
+def _j(obj: Any) -> str:
+    try:
+        return json.dumps(obj or {}, separators=(",", ":"), ensure_ascii=False)
+    except Exception:
+        return "{}"
+
+def make_msg_id(fabric: str, src: str | None, ts: int, body: str) -> str:
+    # stable-ish id: hash of payload (good enough for v1)
+    h = hashlib.sha256()
+    h.update((fabric or "").encode())
+    h.update(b"|")
+    h.update((src or "").encode())
+    h.update(b"|")
+    h.update(str(ts).encode())
+    h.update(b"|")
+    h.update((body or "").encode())
+    return f"{fabric}:{h.hexdigest()[:24]}"
 
 @app.get("/health")
 def health():
@@ -957,6 +983,187 @@ def observed_path(a: str, b: str, max_hops: int = 10):
     path.reverse()
 
     return {"ok": True, "found": True, "path": path}
+
+from pydantic import BaseModel
+from typing import Optional, List, Dict
+
+class RoomRouteIn(BaseModel):
+    fabric: str              # 'meshtastic' | 'lxmf' | 'reticulum'
+    selector: str            # 'chan:3' | 'dest:...' | 'tag:ops'
+    enabled: int = 1
+    meta: Optional[dict] = None
+
+class RoomCreateIn(BaseModel):
+    room_id: str
+    name: str
+    vis: str = "private"
+    policy: Optional[dict] = None
+    routes: Optional[List[RoomRouteIn]] = None
+
+class RoomSendIn(BaseModel):
+    text: str
+    # optional override: send on a particular fabric/selector (otherwise use room routes)
+    fabric: Optional[str] = None
+    selector: Optional[str] = None
+
+@app.get("/rooms")
+def rooms():
+    rows = keyring_store.db.execute("""
+      SELECT room_id, name, vis, policy_json, created_ts, updated_ts
+      FROM mcn_room
+      ORDER BY updated_ts DESC
+    """).fetchall()
+
+    items = []
+    for room_id, name, vis, policy_json, created_ts, updated_ts in rows:
+        rrows = keyring_store.db.execute("""
+          SELECT fabric, selector, enabled, meta_json, updated_ts
+          FROM mcn_room_route
+          WHERE room_id=?
+          ORDER BY fabric ASC, selector ASC
+        """, (room_id,)).fetchall()
+
+        routes = [{
+            "fabric": rr[0],
+            "selector": rr[1],
+            "enabled": int(rr[2]),
+            "meta": json.loads(rr[3] or "{}"),
+            "updated_ts": int(rr[4]),
+        } for rr in rrows]
+
+        items.append({
+            "room_id": room_id,
+            "name": name,
+            "vis": vis,
+            "policy": json.loads(policy_json or "{}"),
+            "created_ts": int(created_ts),
+            "updated_ts": int(updated_ts),
+            "routes": routes,
+        })
+
+    return {"ok": True, "items": items}
+
+@app.post("/rooms")
+def create_room(body: RoomCreateIn):
+    now = _now()
+    rid = (body.room_id or "").strip()
+    if not rid:
+        return JSONResponse({"ok": False, "error": "room_id_required"}, status_code=400)
+
+    keyring_store.db.execute("""
+      INSERT INTO mcn_room(room_id, name, vis, policy_json, created_ts, updated_ts)
+      VALUES(?,?,?,?,?,?)
+      ON CONFLICT(room_id) DO UPDATE SET
+        name=excluded.name,
+        vis=excluded.vis,
+        policy_json=excluded.policy_json,
+        updated_ts=excluded.updated_ts
+    """, (rid, body.name.strip(), body.vis.strip(), _j(body.policy), now, now))
+
+    # routes (optional)
+    if body.routes:
+        for r in body.routes:
+            keyring_store.db.execute("""
+              INSERT INTO mcn_room_route(room_id, fabric, selector, meta_json, enabled, updated_ts)
+              VALUES(?,?,?,?,?,?)
+              ON CONFLICT(room_id, fabric, selector) DO UPDATE SET
+                meta_json=excluded.meta_json,
+                enabled=excluded.enabled,
+                updated_ts=excluded.updated_ts
+            """, (rid, r.fabric.strip(), r.selector.strip(), _j(r.meta), int(r.enabled), now))
+
+    add_event(keyring_store.db, None, "room_create", f"Room {rid} created/updated", now, actor_type="operator")
+    keyring_store.db.commit()
+
+    emit({"type": "ROOM", "op": "upsert", "room_id": rid, "ts": now})
+    return {"ok": True, "room_id": rid}
+
+@app.get("/rooms/{room_id}/messages")
+def room_messages(room_id: str, limit: int = 200):
+    limit = max(1, min(int(limit), 500))
+    rows = keyring_store.db.execute("""
+      SELECT msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json
+      FROM mcn_message
+      WHERE room_id=?
+      ORDER BY ts DESC
+      LIMIT ?
+    """, (room_id, limit)).fetchall()
+
+    items = [{
+        "msg_id": r[0],
+        "room_id": r[1],
+        "fabric": r[2],
+        "src": r[3],
+        "dst": r[4],
+        "ts": int(r[5]),
+        "kind": r[6],
+        "body": r[7],
+        "meta": json.loads(r[8] or "{}"),
+    } for r in rows]
+
+    items.reverse()  # UI usually wants oldest->newest
+    return {"ok": True, "room_id": room_id, "items": items}
+
+def _room_routes(room_id: str):
+    rrows = keyring_store.db.execute("""
+      SELECT fabric, selector, enabled, meta_json
+      FROM mcn_room_route
+      WHERE room_id=? AND enabled=1
+      ORDER BY fabric ASC, selector ASC
+    """, (room_id,)).fetchall()
+    out = []
+    for fabric, selector, enabled, meta_json in rrows:
+        out.append({
+            "fabric": fabric,
+            "selector": selector,
+            "meta": json.loads(meta_json or "{}"),
+        })
+    return out
+
+@app.post("/rooms/{room_id}/send")
+def room_send(room_id: str, body: RoomSendIn):
+    now = _now()
+    text = (body.text or "").strip()
+    if not text:
+        return JSONResponse({"ok": False, "error": "empty_text"}, status_code=400)
+
+    # choose routes:
+    routes = []
+    if body.fabric and body.selector:
+        routes = [{"fabric": body.fabric.strip(), "selector": body.selector.strip(), "meta": {}}]
+    else:
+        routes = _room_routes(room_id)
+
+    if not routes:
+        # still store as local note (useful), but warn
+        routes = [{"fabric": "local", "selector": "room", "meta": {"note": "no_routes_configured"}}]
+
+    # For v1: write ONE message row per send (not per route)
+    fabric0 = routes[0]["fabric"]
+    msg_id = make_msg_id(fabric0, src="operator", ts=now, body=text)
+
+    keyring_store.db.execute("""
+      INSERT OR REPLACE INTO mcn_message(msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
+      VALUES(?,?,?,?,?,?,?,?,?)
+    """, (msg_id, room_id, fabric0, "operator", routes[0]["selector"], now, "text", text, _j({"routes": routes})))
+
+    add_event(keyring_store.db, None, "room_send", f"Sent to room {room_id}", now, actor_type="operator",
+              details={"room_id": room_id, "routes": routes})
+    keyring_store.db.commit()
+
+    # emit for UI
+    emit({
+        "type": "MSG",
+        "room_id": room_id,
+        "fabric": fabric0,
+        "src": "operator",
+        "dst": routes[0]["selector"],
+        "ts": now,
+        "text": text,
+        "meta": {"routes": routes},
+    })
+
+    return {"ok": True, "msg_id": msg_id, "routes": routes}
 
 @app.get("/", response_class=HTMLResponse)
 def index():
