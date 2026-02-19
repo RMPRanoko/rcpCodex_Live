@@ -780,6 +780,36 @@ def ingest_message(body: IngestMsgIn):
         _j(body.meta)
     ))
 
+    # --- NEW: make meshtastic senders show up in MCN Nodes + transport badges ---
+    if fabric.lower() == "meshtastic" and body.src:
+        import hashlib
+
+        # Stable 32-byte node id derived from the meshtastic sender string (e.g. "mt:2650905344")
+        nid = hashlib.sha256(body.src.encode("utf-8")).digest()
+
+        upsert_node_seen(keyring_store.db, nid, now, state="online")
+        upsert_transport_last(
+            keyring_store.db,
+            nid,
+            transport="meshtastic",
+            status="up",
+            now_ts=now,
+            quality=None,
+            latency_ms=None,
+            hop_count=None,
+            meta={"src": body.src, "dst": body.dst},
+            source="observed",
+        )
+        add_event(
+            keyring_store.db,
+            nid,
+            "meshtastic_rx",
+            f"Meshtastic message from {body.src}",
+            now,
+            actor_type="system",
+            details={"room_id": body.room_id, "dst": body.dst},
+        )
+
     keyring_store.db.commit()
 
     emit({

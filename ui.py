@@ -236,6 +236,7 @@ function iconForTransport(name, status) {
   else if (name === "serial") icon = "🧵";
   else if (name === "cellular") icon = "🛜";
   else if (name === "offline_relay") icon = "📦";
+  else if (name === "meshtastic") icon = "📡";
   return icon + ((status && status !== "up") ? "❌" : "");
 }
 
@@ -604,6 +605,7 @@ function transportBadges(transports) {
       t.transport === "wifi_direct" ? "📶" :
       t.transport === "serial" ? "🧵" :
       t.transport === "cellular" ? "🛜" :
+      t.transport === "meshtastic" ? "📡" :
       t.transport === "offline_relay" ? "📦" : "🕸️";
     const down = (st !== "up") ? "❌" : "";
     return `<span class="badge" title="${esc(t.transport)}:${esc(st)}">${icon}${down}</span>`;
