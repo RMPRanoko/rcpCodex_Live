@@ -744,6 +744,141 @@ def backfill_nodes():
 
     return {"ok": True, "nodes_backfilled": count}
 
+class IngestMsgIn(BaseModel):
+    fabric: str
+    room_id: Optional[str] = None
+    src: Optional[str] = None
+    dst: Optional[str] = None
+    text: str
+    meta: Optional[dict] = None
+
+
+@app.post("/admin/ingest_message")
+def ingest_message(body: IngestMsgIn):
+    now = _now()
+
+    fabric = (body.fabric or "").strip()
+    text = (body.text or "").strip()
+    if not fabric or not text:
+        return JSONResponse({"ok": False, "error": "fabric_and_text_required"}, status_code=400)
+
+    msg_id = make_msg_id(fabric, body.src, now, text)
+
+    keyring_store.db.execute("""
+      INSERT OR REPLACE INTO mcn_message
+        (msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
+      VALUES(?,?,?,?,?,?,?,?,?)
+    """, (
+        msg_id,
+        body.room_id,
+        fabric,
+        body.src,
+        body.dst,
+        now,
+        "text",
+        text,
+        _j(body.meta)
+    ))
+
+    keyring_store.db.commit()
+
+    emit({
+        "type": "MSG",
+        "room_id": body.room_id,
+        "fabric": fabric,
+        "src": body.src,
+        "dst": body.dst,
+        "ts": now,
+        "text": text,
+        "meta": body.meta or {}
+    })
+
+    return {"ok": True, "msg_id": msg_id}
+
+class TxEnqueueIn(BaseModel):
+    fabric: str
+    room_id: Optional[str] = None
+    selector: Optional[str] = None
+    dst: Optional[str] = None
+    text: str
+    meta: Optional[dict] = None
+
+@app.post("/admin/tx")
+def tx_enqueue(body: TxEnqueueIn):
+    now = _now()
+    fabric = (body.fabric or "").strip()
+    text = (body.text or "").strip()
+    if not fabric or not text:
+        return JSONResponse({"ok": False, "error": "fabric_and_text_required"}, status_code=400)
+
+    keyring_store.db.execute("""
+      INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, dst, body, meta_json, status)
+      VALUES(?,?,?,?,?,?,?, 'queued')
+    """, (now, fabric, body.room_id, body.selector, body.dst, text, _j(body.meta)))
+
+    keyring_store.db.commit()
+    return {"ok": True}
+
+@app.get("/admin/tx/next")
+def tx_next(fabric: str = "meshtastic"):
+    now = _now()
+    fabric = (fabric or "").strip()
+
+    row = keyring_store.db.execute("""
+      SELECT job_id, fabric, room_id, selector, dst, body, meta_json, created_ts
+      FROM mcn_tx_job
+      WHERE status='queued' AND fabric=?
+      ORDER BY created_ts ASC
+      LIMIT 1
+    """, (fabric,)).fetchone()
+
+    if not row:
+        return {"ok": True, "job": None}
+
+    job_id, fabric, room_id, selector, dst, body, meta_json, created_ts = row
+
+    # claim it
+    keyring_store.db.execute("""
+      UPDATE mcn_tx_job SET status='claimed', claimed_ts=?
+      WHERE job_id=? AND status='queued'
+    """, (now, job_id))
+    keyring_store.db.commit()
+
+    return {
+        "ok": True,
+        "job": {
+            "job_id": int(job_id),
+            "fabric": fabric,
+            "room_id": room_id,
+            "selector": selector,
+            "dst": dst,
+            "text": body,
+            "meta": json.loads(meta_json or "{}"),
+            "created_ts": int(created_ts),
+        }
+    }
+
+class TxAckIn(BaseModel):
+    ok: bool = True
+    error: Optional[str] = None
+
+@app.post("/admin/tx/{job_id}/ack")
+def tx_ack(job_id: int, body: TxAckIn):
+    now = _now()
+    if body.ok:
+        keyring_store.db.execute("""
+          UPDATE mcn_tx_job SET status='done', done_ts=?, error=NULL
+          WHERE job_id=?
+        """, (now, int(job_id)))
+    else:
+        keyring_store.db.execute("""
+          UPDATE mcn_tx_job SET status='error', done_ts=?, error=?
+          WHERE job_id=?
+        """, (now, body.error or "send_failed", int(job_id)))
+
+    keyring_store.db.commit()
+    return {"ok": True}
+
 from typing import Optional
 
 class TransportIn(BaseModel):
@@ -1141,6 +1276,15 @@ def room_send(room_id: str, body: RoomSendIn):
     # For v1: write ONE message row per send (not per route)
     fabric0 = routes[0]["fabric"]
     msg_id = make_msg_id(fabric0, src="operator", ts=now, body=text)
+
+        # enqueue tx jobs for adapters (v1: only meshtastic)
+    for r in routes:
+        if (r.get("fabric") or "").lower() == "meshtastic":
+            keyring_store.db.execute("""
+              INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, body, meta_json, status)
+              VALUES(?,?,?,?,?,?, 'queued')
+            """, (now, "meshtastic", room_id, r.get("selector"), text, _j({"routes": routes})))
+    keyring_store.db.commit()
 
     keyring_store.db.execute("""
       INSERT OR REPLACE INTO mcn_message(msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)

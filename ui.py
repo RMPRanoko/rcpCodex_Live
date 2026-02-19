@@ -101,7 +101,36 @@ UI_HTML = r"""<!doctype html>
             </thead>
             <tbody></tbody>
           </table>
+          <div class="sep"></div>
         </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+  <h2 style="font-size:14px;margin:0;">Rooms</h2>
+  <div class="muted" style="font-size:12px;">Unified chat (v1)</div>
+</div>
+
+<div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
+  <input id="room_id" placeholder="room_id (e.g. ops)" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <input id="room_name" placeholder="name" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <button id="btnRoomCreate" class="btn">Create</button>
+</div>
+
+<div style="display:flex; gap:12px;">
+  <div style="width: 180px;">
+    <div class="muted" style="margin-bottom:6px;">Rooms</div>
+    <div id="room_list" style="border:1px solid #eee; border-radius:12px; max-height:220px; overflow:auto;"></div>
+  </div>
+
+  <div style="flex:1;">
+    <div class="muted" style="margin-bottom:6px;">Chat</div>
+    <div id="room_chat" style="border:1px solid #eee; border-radius:12px; height:220px; overflow:auto; padding:10px; background:#fafafa;"></div>
+
+    <div style="display:flex; gap:8px; margin-top:8px;">
+      <input id="room_text" placeholder="Type a message…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+      <button id="btnRoomSend" class="btn">Send</button>
+    </div>
+    <div id="room_msg" class="muted" style="margin-top:6px;"></div>
+  </div>
+</div>
       </div>
 
       <div class="card">
@@ -162,6 +191,8 @@ let SELECTED_NODE = null;   // hex id currently open in drawer
 let AUTO_TICK = null;
 let IN_OPENNODE = false;       // prevents re-entrant openNode loops
 let PAUSE_AUTO_UNTIL = 0;      // timestamp ms
+let ROOMS = [];
+let ROOM_SELECTED = null;
 
 function short(hex) {
   if (!hex) return "";
@@ -522,6 +553,7 @@ async function loadAll() {
   await refreshGraph();
   await refreshMcnNodes();
   await refreshObservedGraph();
+  await refreshRooms();
   await refreshObservedStats();
   const pinned = getHashNode();
   if (pinned) openNode(pinned);
@@ -539,13 +571,15 @@ function startAutoRefresh() {
       await refreshObservedGraph();
       if (typeof refreshMcnNodes === "function") await refreshMcnNodes();
 
-      // If a node is selected, refresh its details + mesh map
+      // Rooms
+      if (typeof refreshRooms === "function") await refreshRooms();
+      if (ROOM_SELECTED && Date.now() > PAUSE_AUTO_UNTIL) await openRoom(ROOM_SELECTED);
+
       // If a node is selected, refresh its details + mesh map (only if not paused)
       if (SELECTED_NODE && Date.now() > PAUSE_AUTO_UNTIL) {
-        await openNode(SELECTED_NODE, { silent: true }); // we'll add silent in a sec
+        await openNode(SELECTED_NODE, { silent: true });
       }
     } catch (e) {
-      // don't kill the interval on transient failures
       console.warn("autoRefresh error", e);
     }
   }, 5000);
@@ -707,6 +741,104 @@ async function refreshGraph() {
   tbody.querySelectorAll("[data-node]").forEach(el => {
     el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
   });
+}
+
+async function refreshRooms() {
+  const data = await fetch(API + "/rooms").then(r => r.json());
+  ROOMS = data.items || [];
+  renderRooms();
+}
+
+function renderRooms() {
+  const host = document.getElementById("room_list");
+  if (!host) return;
+
+  if (!ROOMS.length) {
+    host.innerHTML = `<div class="muted" style="padding:10px;">No rooms yet.</div>`;
+    return;
+  }
+
+  host.innerHTML = ROOMS.map(r => {
+    const active = (ROOM_SELECTED === r.room_id);
+    const style = active ? "background:#111; color:white;" : "background:white;";
+    return `
+      <div data-room="${esc(r.room_id)}"
+           style="padding:8px 10px; border-bottom:1px solid #eee; cursor:pointer; ${style}">
+        <div style="font-size:12px;"><b>${esc(r.name)}</b></div>
+        <div class="mono" style="font-size:11px; opacity:.8;">${esc(r.room_id)}</div>
+      </div>
+    `;
+  }).join("");
+
+  host.querySelectorAll("[data-room]").forEach(el => {
+    el.addEventListener("click", async () => {
+      pauseAuto();
+      ROOM_SELECTED = el.getAttribute("data-room");
+      await openRoom(ROOM_SELECTED);
+      renderRooms();
+    });
+  });
+}
+
+async function openRoom(roomId) {
+  const chat = document.getElementById("room_chat");
+  const msg = document.getElementById("room_msg");
+  if (!chat) return;
+
+  chat.innerHTML = `<div class="muted">Loading…</div>`;
+  msg.textContent = "";
+
+  const data = await fetch(API + `/rooms/${roomId}/messages?limit=200`).then(r => r.json());
+  const items = data.items || [];
+
+  if (!items.length) {
+    chat.innerHTML = `<div class="muted">No messages yet.</div>`;
+    return;
+  }
+
+  chat.innerHTML = items.map(m => {
+    const who = m.src || "unknown";
+    const when = tsToLocal(m.ts);
+    const fabric = m.fabric || "";
+    return `
+      <div style="margin:0 0 8px 0;">
+        <div class="muted" style="font-size:11px;">
+          <span class="mono">${esc(who)}</span> • ${esc(fabric)} • ${esc(when)}
+        </div>
+        <div style="font-size:12px;">${esc(m.body || "")}</div>
+      </div>
+    `;
+  }).join("");
+
+  // scroll to bottom
+  chat.scrollTop = chat.scrollHeight;
+}
+
+async function sendRoomMsg() {
+  const msg = document.getElementById("room_msg");
+  const input = document.getElementById("room_text");
+  if (!ROOM_SELECTED) {
+    msg.textContent = "Pick a room first.";
+    return;
+  }
+  const text = (input.value || "").trim();
+  if (!text) return;
+
+  msg.textContent = "Sending…";
+  const res = await fetch(API + `/rooms/${ROOM_SELECTED}/send`, {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({ text })
+  }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+
+  if (!res.ok) {
+    msg.textContent = "Error: " + (res.error || "send_failed");
+    return;
+  }
+
+  input.value = "";
+  msg.textContent = "Sent.";
+  await openRoom(ROOM_SELECTED);
 }
 
 async function openNode(idHex, opts = {}) {
@@ -1059,7 +1191,7 @@ function startEvents() {
   es.onmessage = async (ev) => {
     try {
       const evt = JSON.parse(ev.data);
-      if (evt.type === "KAM" || evt.type === "TAM" || evt.type === "TRANSPORT" || evt.type === "MCN_NODE") {
+      if (evt.type === "KAM" || evt.type === "TAM" || evt.type === "TRANSPORT" || evt.type === "MCN_NODE" || evt.type === "ROOM" || evt.type === "MSG") {
         await refreshMcnNodes();
         await refreshSubjects();
         await refreshGraph();
@@ -1080,6 +1212,44 @@ document.getElementById("closeBtn").addEventListener("click", () => {
   document.getElementById("meshmap").innerHTML =
     `<div class="muted">Select a node to view the mesh map.</div>`;
   clearHash();
+});
+document.getElementById("btnRoomSend")?.addEventListener("click", () => {
+  pauseAuto();
+  sendRoomMsg();
+});
+
+document.getElementById("room_text")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    pauseAuto();
+    sendRoomMsg();
+  }
+});
+
+document.getElementById("btnRoomCreate")?.addEventListener("click", async () => {
+  pauseAuto();
+  const rid = (document.getElementById("room_id").value || "").trim();
+  const name = (document.getElementById("room_name").value || "").trim() || rid;
+  const out = document.getElementById("room_msg");
+
+  if (!rid) { out.textContent = "room_id required"; return; }
+
+  out.textContent = "Creating…";
+  const res = await fetch(API + "/rooms", {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({ room_id: rid, name, vis: "private" })
+  }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+
+  if (!res.ok) {
+    out.textContent = "Error: " + (res.error || "create_failed");
+    return;
+  }
+
+  out.textContent = "Created.";
+  await refreshRooms();
+  ROOM_SELECTED = rid;
+  await openRoom(rid);
+  renderRooms();
 });
 document.addEventListener("input", (e) => {
   if (e.target && (e.target.id === "q")) renderSubjects();

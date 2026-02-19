@@ -45,6 +45,24 @@ def ensure_rooms_schema(db: sqlite3.Connection) -> None:
     );
     """)
 
+    db.execute("""
+CREATE TABLE IF NOT EXISTS mcn_tx_job (
+  job_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_ts  INTEGER NOT NULL,
+  claimed_ts  INTEGER,
+  done_ts     INTEGER,
+  fabric      TEXT NOT NULL,     -- 'meshtastic' | 'lxmf' etc
+  room_id     TEXT,
+  selector    TEXT,              -- chan:0 / dest:...
+  dst         TEXT,              -- optional explicit dst
+  body        TEXT NOT NULL,
+  meta_json   TEXT NOT NULL DEFAULT '{}',
+  status      TEXT NOT NULL DEFAULT 'queued', -- queued/claimed/done/error
+  error       TEXT
+);
+""")
+
+    db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_tx_job_status ON mcn_tx_job(status, created_ts);")
     db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_message_room_ts ON mcn_message(room_id, ts DESC);")
     db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_message_fabric_ts ON mcn_message(fabric, ts DESC);")
 
