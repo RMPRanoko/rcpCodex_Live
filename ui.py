@@ -566,6 +566,7 @@ function startAutoRefresh() {
   if (AUTO_TICK) return;
   AUTO_TICK = setInterval(async () => {
     try {
+      await fetch(API + "/admin/sweep_offline?ttl_sec=300&degrade_sec=60", { method:"POST" }).catch(()=>{});
       await refreshObservedStats();
       await refreshSubjects();
       await refreshGraph();
@@ -889,6 +890,17 @@ const mcn = data.mcn || {};
 const mnode = mcn.node || {};
 const transports = mcn.transports || [];
 
+function parseMeta(t){
+  try { return JSON.parse(t.meta_json || "{}"); } catch { return {}; }
+}
+const isGateway = transports.some(t => parseMeta(t).gateway === true);
+const meshT = transports.find(t => t.transport === "meshtastic");
+const meshMeta = meshT ? parseMeta(meshT) : {};
+
+const batt = meshMeta.batteryLevel;
+const lat = meshMeta.lat;
+const lon = meshMeta.lon;
+const hops = meshMeta.hops;
 const obs = (data.observed && data.observed.neighbors) ? data.observed.neighbors : [];
 const obsRows = obs.slice(0, 10).map(n => `
   <div style="display:flex; justify-content:space-between; gap:10px; margin:4px 0;">
@@ -1042,6 +1054,10 @@ const miniMesh = `
     <div style="margin:6px 0 8px 0;">
     <span class="badge">health:${esc(data.health || "unknown")}</span>
     ${mnode.last_seen_ts ? `<span class="badge">last:${esc(tsToLocal(mnode.last_seen_ts))}</span>` : ``}
+    ${isGateway ? `<span class="badge">gateway</span>` : ``}
+    ${typeof batt === "number" ? `<span class="badge">🔋 ${batt}%</span>` : ``}
+    ${(lat && lon) ? `<span class="badge">📍 ${lat.toFixed(4)}, ${lon.toFixed(4)}</span>` : ``}
+    ${typeof hops === "number" ? `<span class="badge">🧭 hops:${hops}</span>` : ``}
     </div>
     <div class="muted" style="margin-bottom:4px;">Transports</div>
     <div style="margin:6px 0 10px 0;">${transportBadges}</div>

@@ -944,6 +944,95 @@ def set_transport(sub_hex: str, body: TransportIn):
     keyring_store.db.commit()
     return {"ok": True}
 
+@app.post("/admin/sweep_offline")
+def sweep_offline(ttl_sec: int = 300, degrade_sec: int = 60):
+    now = _now()
+    ttl_sec = max(30, min(int(ttl_sec), 86400))
+    degrade_sec = max(15, min(int(degrade_sec), ttl_sec))
+
+    # mark offline
+    keyring_store.db.execute("""
+      UPDATE mcn_node
+      SET last_state='offline', updated_ts=?
+      WHERE last_seen_ts IS NOT NULL
+        AND (? - last_seen_ts) > ?
+        AND last_state != 'offline'
+    """, (now, now, ttl_sec))
+
+    # mark degraded (still recent-ish but no transport up maybe)
+    keyring_store.db.execute("""
+      UPDATE mcn_node
+      SET last_state='degraded', updated_ts=?
+      WHERE last_seen_ts IS NOT NULL
+        AND (? - last_seen_ts) > ?
+        AND (? - last_seen_ts) <= ?
+        AND last_state NOT IN ('offline','degraded')
+    """, (now, now, degrade_sec, now, ttl_sec))
+
+    keyring_store.db.commit()
+    return {"ok": True, "now": now, "ttl_sec": ttl_sec, "degrade_sec": degrade_sec}
+
+from pydantic import BaseModel
+from typing import Optional
+import hashlib
+import json
+
+class MeshGatewayIn(BaseModel):
+    node_num: int
+    port: Optional[str] = None
+    label: Optional[str] = None
+    meta: Optional[dict] = None
+
+@app.post("/admin/meshtastic/gateway")
+def meshtastic_gateway(body: MeshGatewayIn):
+    now = _now()
+
+    # Reuse your identity scheme: src string -> sha256 -> 32B node_id
+    src = f"mt:{int(body.node_num)}"
+    nid = hashlib.sha256(src.encode("utf-8")).digest()
+
+    upsert_node_seen(keyring_store.db, nid, now, state="online")
+
+    # Mark transport as UP + tag as gateway in transport meta
+    meta = body.meta or {}
+    meta.update({
+        "gateway": True,
+        "src": src,
+        "port": body.port,
+    })
+
+    upsert_transport_last(
+        keyring_store.db,
+        nid,
+        transport="meshtastic",
+        status="up",
+        now_ts=now,
+        quality=None,
+        latency_ms=None,
+        hop_count=None,
+        meta=meta,
+        source="observed",
+    )
+
+    # Optional: put a friendly label override automatically
+    if body.label:
+        keyring_store.set_label_override(nid, body.label.strip() or None, None, None)
+
+    add_event(
+        keyring_store.db,
+        nid,
+        "gateway_online",
+        f"Meshtastic gateway online ({src})",
+        now,
+        actor_type="system",
+        details={"port": body.port, **(body.meta or {})},
+    )
+
+    keyring_store.db.commit()
+
+    # Return the MCN node hex so you can debug quickly
+    return {"ok": True, "src": src, "mcn_node_id": nid.hex()}
+
 @app.get("/node/{id_hex}/graph")
 def node_graph(id_hex: str, limit: int = 5000):
     try:

@@ -19,6 +19,29 @@ PORT = os.environ.get("MCN_MESH_PORT", "").strip()
 POLL_RECONNECT_SEC = float(os.environ.get("MCN_RECONNECT_SEC", "2.5"))
 HTTP_TIMEOUT = float(os.environ.get("MCN_HTTP_TIMEOUT", "3.0"))
 
+import hashlib
+
+def mcn_id_from_mt(node_num: int) -> str:
+    src = f"mt:{int(node_num)}"
+    return hashlib.sha256(src.encode("utf-8")).digest().hex()
+
+def post_transport(sub_hex: str, status: str, meta: dict):
+    url = f"{MCN_API}/admin/node/{sub_hex}/transport"
+    payload = {
+        "transport": "meshtastic",
+        "status": status,
+        "quality": None,
+        "latency_ms": None,
+        "hop_count": meta.get("hops"),
+        "meta": meta,
+    }
+    try:
+        r = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
+        if r.status_code != 200:
+            print("[MESH] transport post failed:", r.status_code, r.text[:200], flush=True)
+    except Exception as e:
+        print("[MESH] transport post exception:", repr(e), flush=True)
+
 def pick_port() -> str | None:
     if PORT:
         return PORT
@@ -76,6 +99,85 @@ def on_receive(packet, interface):  # pubsub signature
     except Exception:
         traceback.print_exc()
 
+def poll_telemetry(iface):
+    """
+    Poll known nodes from the connected meshtastic radio and push into MCN transport meta.
+    This is best-effort; different firmware versions expose slightly different fields.
+    """
+    try:
+        nodes = getattr(iface, "nodes", None) or {}
+        if not isinstance(nodes, dict) or not nodes:
+            return
+
+        now = int(time.time())
+
+        for node_key, info in list(nodes.items()):
+            try:
+                # Meshtastic nodes dict keys look like "!849a8800"
+                # The real node number is in info["num"]
+                nnum = info.get("num")
+                if nnum is None:
+                    continue
+                nnum = int(nnum)
+            except Exception:
+                continue
+
+            sub_hex = mcn_id_from_mt(nnum)
+
+            user = info.get("user") or {}
+            pos  = info.get("position") or {}
+            dev  = info.get("deviceMetrics") or {}
+            env  = info.get("environmentMetrics") or {}
+
+            meta = {
+                "node_key": node_key,
+                "node_num": nnum,
+
+                "shortName": user.get("shortName") or user.get("short_name"),
+                "longName": user.get("longName") or user.get("long_name"),
+                "hwModel": user.get("hwModel") or user.get("hw_model"),
+                "role": user.get("role"),
+                "macaddr": user.get("macaddr"),
+
+                "lastHeard": info.get("lastHeard") or info.get("last_heard"),
+                "snr": info.get("snr"),
+                "rssi": info.get("rssi"),
+                "hops": info.get("hopsAway") or info.get("hops_away") or info.get("hops"),
+
+                "batteryLevel": dev.get("batteryLevel") or dev.get("battery_level"),
+                "voltage": dev.get("voltage"),
+                "channelUtilization": dev.get("channelUtilization") or dev.get("channel_utilization"),
+                "airUtilTx": dev.get("airUtilTx") or dev.get("air_util_tx"),
+                "uptimeSeconds": dev.get("uptimeSeconds") or dev.get("uptime_seconds"),
+
+                # position can be either latitude/longitude or latitudeI/longitudeI; you have both in output
+                "lat": pos.get("latitude") or pos.get("lat"),
+                "lon": pos.get("longitude") or pos.get("lon"),
+                "alt": pos.get("altitude") or pos.get("alt"),
+                "pos_time": pos.get("time"),
+                "locationSource": pos.get("locationSource"),
+
+                "temp": env.get("temperature"),
+                "humidity": env.get("relativeHumidity") or env.get("humidity"),
+                "pressure": env.get("barometricPressure") or env.get("pressure"),
+
+                "seen_at": now,
+            }
+
+            # Status heuristic: UP if heard in last 3 minutes, otherwise degraded
+            lh = meta.get("lastHeard")
+            try:
+                age = now - int(lh) if lh else 999999
+            except Exception:
+                age = 999999
+
+            status = "up" if age <= 180 else "degraded"
+
+            post_transport(sub_hex, status=status, meta=meta)
+
+    except Exception:
+        traceback.print_exc()
+
 def main():
     print("[MESH] Starting Meshtastic USB agent", flush=True)
     print(f"[MESH] MCN_API={MCN_API} ROOM_ID={ROOM_ID} CHAN={CHANNEL}", flush=True)
@@ -94,15 +196,66 @@ def main():
         iface = None
         try:
             iface = SerialInterface(devPath=port)
+
+                        # --- register gateway (once per connection) ---
+            try:
+                # nodeNum for the local radio
+                local_num = None
+                try:
+                    local_num = int(getattr(getattr(iface, "localNode", None), "nodeNum", None))
+                except Exception:
+                    local_num = None
+
+                # fallback: some builds populate myInfo later; keep it best-effort
+                if not local_num or local_num < 0:
+                    try:
+                        mi = getattr(iface, "myInfo", None)
+                        local_num = int(getattr(mi, "my_node_num", None))
+                    except Exception:
+                        pass
+
+                if local_num and local_num > 0:
+                    requests.post(
+                        f"{MCN_API}/admin/meshtastic/gateway",
+                        json={
+                            "node_num": local_num,
+                            "port": port,
+                            "label": "Meshtastic Gateway",
+                            "meta": {"chan": CHANNEL},
+                        },
+                        timeout=HTTP_TIMEOUT,
+                    )
+                    print(f"[MESH] gateway registered: mt:{local_num}", flush=True)
+                else:
+                    print("[MESH] gateway register skipped: no local nodeNum yet", flush=True)
+
+            except Exception as e:
+                print("[MESH] gateway register error:", repr(e), flush=True)
+
             # keepalive loop; SerialInterface runs reader thread internally
             post_ingest(text=f"[agent] meshtastic agent online on {port}", src="mt:agent", dst=f"chan:{CHANNEL}",
                         meta={"note": "agent_start"})
+                        
+            last_telemetry = 0
+            TELEMETRY_EVERY = float(os.environ.get("MCN_TELEMETRY_EVERY", "15"))
+
             while True:
+                # --- telemetry tick (non-blocking) ---
+                try:
+                    if (time.time() - last_telemetry) >= TELEMETRY_EVERY:
+                        poll_telemetry(iface)
+                        last_telemetry = time.time()
+                except Exception as e:
+                    print("[MESH] telemetry error:", repr(e), flush=True)
+
                 # poll for outbound jobs
                 try:
-                    res = requests.get(f"{MCN_API}/admin/tx/next",
-                                       params={"fabric": "meshtastic"},
-                                       timeout=HTTP_TIMEOUT).json()
+                    res = requests.get(
+                        f"{MCN_API}/admin/tx/next",
+                        params={"fabric": "meshtastic"},
+                        timeout=HTTP_TIMEOUT
+                    ).json()
+
                     job = res.get("job")
                     if job:
                         txt = job.get("text", "")
@@ -122,9 +275,11 @@ def main():
 
                         # ack
                         jid = job.get("job_id")
-                        requests.post(f"{MCN_API}/admin/tx/{jid}/ack",
-                                      json={"ok": True},
-                                      timeout=HTTP_TIMEOUT)
+                        requests.post(
+                            f"{MCN_API}/admin/tx/{jid}/ack",
+                            json={"ok": True},
+                            timeout=HTTP_TIMEOUT
+                        )
                     else:
                         time.sleep(0.6)
 
