@@ -746,6 +746,30 @@ async function refreshGraph() {
   });
 }
 
+async function ensureRoom(room_id, name, routes) {
+  // If room exists, do nothing
+  if (ROOMS.some(r => r.room_id === room_id)) return { ok: true, existed: true };
+
+  const res = await fetch(API + "/rooms", {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({
+      room_id,
+      name,
+      vis: "private",
+      routes: routes || []
+    })
+  }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+
+  return res;
+}
+
+async function selectRoom(room_id) {
+  ROOM_SELECTED = room_id;
+  await openRoom(room_id);
+  renderRooms();
+}
+
 async function refreshRooms() {
   const data = await fetch(API + "/rooms").then(r => r.json());
   ROOMS = data.items || [];
@@ -765,22 +789,59 @@ function renderRooms() {
     const active = (ROOM_SELECTED === r.room_id);
     const style = active ? "background:#111; color:white;" : "background:white;";
     return `
-      <div data-room="${esc(r.room_id)}"
-           style="padding:8px 10px; border-bottom:1px solid #eee; cursor:pointer; ${style}">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #eee; ${style}">
+        <div data-room="${esc(r.room_id)}"
+            style="flex:1; padding:8px 10px; cursor:pointer;">
         <div style="font-size:12px;"><b>${esc(r.name)}</b></div>
         <div class="mono" style="font-size:11px; opacity:.8;">${esc(r.room_id)}</div>
+        </div>
+
+        <button class="btn roomDel"
+                data-room-del="${esc(r.room_id)}"
+                title="Delete room"
+                style="margin-right:8px; padding:6px 8px;">
+          🗑️
+        </button>
       </div>
     `;
   }).join("");
 
   host.querySelectorAll("[data-room]").forEach(el => {
-    el.addEventListener("click", async () => {
-      pauseAuto();
-      ROOM_SELECTED = el.getAttribute("data-room");
-      await openRoom(ROOM_SELECTED);
-      renderRooms();
-    });
+  el.addEventListener("click", async () => {
+    pauseAuto();
+    ROOM_SELECTED = el.getAttribute("data-room");
+    await openRoom(ROOM_SELECTED);
+    renderRooms();
   });
+});
+
+host.querySelectorAll("[data-room-del]").forEach(btn => {
+  btn.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    pauseAuto();
+
+    const rid = btn.getAttribute("data-room-del");
+    if (!rid) return;
+
+    if (!confirm(`Delete room "${rid}"? This will remove its messages too.`)) return;
+
+    const res = await fetch(API + `/rooms/${encodeURIComponent(rid)}`, {
+      method: "DELETE"
+    }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+
+    if (!res.ok) {
+      alert("Delete failed: " + (res.error || "delete_failed"));
+      return;
+    }
+
+    if (ROOM_SELECTED === rid) {
+      ROOM_SELECTED = null;
+      document.getElementById("room_chat").innerHTML = `<div class="muted">Pick a room.</div>`;
+    }
+
+    await refreshRooms();
+  });
+});
 }
 
 async function openRoom(roomId) {
@@ -896,6 +957,8 @@ function parseMeta(t){
 const isGateway = transports.some(t => parseMeta(t).gateway === true);
 const meshT = transports.find(t => t.transport === "meshtastic");
 const meshMeta = meshT ? parseMeta(meshT) : {};
+const meshNodeNum = Number(meshMeta.node_num);
+const canDM = Number.isFinite(meshNodeNum) && meshNodeNum > 0;
 
 const batt = meshMeta.batteryLevel;
 const lat = meshMeta.lat;
@@ -1031,7 +1094,10 @@ const miniMesh = `
   body.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
     <div class="mono" style="font-size:14px;">${short(idHex)}</div>
-    <button id="btnEditLabel" class="btn">Edit label</button>
+    <div style="display:flex; gap:8px; align-items:center;">
+      ${canDM ? `<button id="btnDM" class="btn">Message</button>` : ``}
+      <button id="btnEditLabel" class="btn">Edit label</button>
+      </div>
     </div>
 
     <div id="labelForm" style="display:none; margin:10px 0; padding:10px; border:1px solid rgba(255,255,255,.10); border-radius:14px;">
@@ -1143,6 +1209,32 @@ const msg = body.querySelector("#lfMsg");
 
 editBtn?.addEventListener("click", () => {
   form.style.display = (form.style.display === "none" ? "block" : "none");
+});
+
+const dmBtn = body.querySelector("#btnDM");
+dmBtn?.addEventListener("click", async () => {
+  pauseAuto();
+
+  // DM room key
+  const rid = `dm_mt_${meshNodeNum}`;
+  const name = `DM: mt:${meshNodeNum}`;
+
+  // Create room with meshtastic DM route
+  const created = await ensureRoom(rid, name, [
+    { fabric: "meshtastic", selector: `dm:${meshNodeNum}` }
+  ]);
+
+  if (!created.ok) {
+    alert("DM room create failed: " + (created.error || "create_failed"));
+    return;
+  }
+
+  // refresh rooms list + select it
+  await refreshRooms();
+  await selectRoom(rid);
+
+  // focus chat input
+  try { document.getElementById("room_text")?.focus(); } catch {}
 });
 
 const ovr = data.label_override || {};
