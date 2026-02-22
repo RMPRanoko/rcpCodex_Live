@@ -51,10 +51,10 @@ def pick_port() -> str | None:
     candidates += sorted(glob.glob("/dev/ttyUSB*"))
     return candidates[0] if candidates else None
 
-def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta: dict | None = None):
+def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta: dict | None = None, room_id: str | None = None):
     payload = {
         "fabric": "meshtastic",
-        "room_id": ROOM_ID,
+        "room_id": room_id or ROOM_ID,
         "src": src,
         "dst": dst or f"chan:{CHANNEL}",
         "text": text,
@@ -93,7 +93,20 @@ def on_receive(packet, interface):  # pubsub signature
             "wantAck": packet.get("wantAck"),
         }
 
-        post_ingest(text=str(text), src=src, dst=f"chan:{CHANNEL}", meta=meta)
+        to_num = packet.get("to")
+        is_broadcast = (to_num == 0xFFFFFFFF or to_num == 4294967295)
+
+        # Put direct messages in a dedicated room per remote sender
+        room_id = ROOM_ID
+        dst = f"chan:{CHANNEL}"
+
+        if not is_broadcast:
+            # Conversation room keyed by the remote sender (frm)
+            room_id = f"dm_mt_{frm}" if frm is not None else "dm_mt_unknown"
+            dst = f"mt:{to_num}" if to_num is not None else "mt:unknown"
+            meta["direct"] = True
+
+        post_ingest(text=str(text), src=src, dst=dst, meta=meta, room_id=room_id)
         print(f"[MESH] rx {src}: {text}", flush=True)
 
     except Exception:
@@ -259,19 +272,32 @@ def main():
                     job = res.get("job")
                     if job:
                         txt = job.get("text", "")
-                        selector = job.get("selector") or f"chan:{CHANNEL}"
+                        selector = (job.get("selector") or f"chan:{CHANNEL}").strip().lower()
 
-                        # parse chan:n
+                        # defaults
                         ch = CHANNEL
+                        dest = None  # nodeNum (int) for direct messages
+
                         if selector.startswith("chan:"):
                             try:
                                 ch = int(selector.split(":", 1)[1])
                             except Exception:
                                 ch = CHANNEL
 
+                        elif selector.startswith("dm:") or selector.startswith("mt:"):
+                            # direct message by nodeNum
+                            try:
+                                dest = int(selector.split(":", 1)[1])
+                            except Exception:
+                                dest = None
+
                         # send over meshtastic
-                        iface.sendText(txt, channelIndex=ch)
-                        print(f"[MESH] tx chan:{ch}: {txt}", flush=True)
+                            if dest is not None:
+                                iface.sendText(txt, destinationId=dest, channelIndex=ch)
+                                print(f"[MESH] tx dm mt:{dest} (chan:{ch}): {txt}", flush=True)
+                            else:
+                                iface.sendText(txt, channelIndex=ch)
+                                print(f"[MESH] tx chan:{ch}: {txt}", flush=True)
 
                         # ack
                         jid = job.get("job_id")

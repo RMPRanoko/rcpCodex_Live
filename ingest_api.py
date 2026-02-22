@@ -1033,6 +1033,21 @@ def meshtastic_gateway(body: MeshGatewayIn):
     # Return the MCN node hex so you can debug quickly
     return {"ok": True, "src": src, "mcn_node_id": nid.hex()}
 
+@app.delete("/rooms/{room_id}")
+def room_delete(room_id: str):
+    room_id = (room_id or "").strip()
+    if not room_id:
+        return JSONResponse({"ok": False, "error": "bad_room_id"}, status_code=400)
+
+    # delete messages first (if no FK cascade)
+    keyring_store.db.execute("DELETE FROM mcn_message WHERE room_id=?", (room_id,))
+    keyring_store.db.execute("DELETE FROM mcn_room_route WHERE room_id=?", (room_id,))
+    keyring_store.db.execute("DELETE FROM mcn_room WHERE room_id=?", (room_id,))
+    keyring_store.db.commit()
+
+    emit({"type":"ROOM_DEL", "room_id": room_id, "ts": int(time.time())})
+    return {"ok": True, "room_id": room_id}
+
 @app.get("/node/{id_hex}/graph")
 def node_graph(id_hex: str, limit: int = 5000):
     try:
