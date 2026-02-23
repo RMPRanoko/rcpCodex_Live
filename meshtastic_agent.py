@@ -288,11 +288,12 @@ def main():
                     job = res.get("job")
                     if job:
                         txt = job.get("text", "")
+                        # parse selector
                         selector = (job.get("selector") or f"chan:{CHANNEL}").strip().lower()
 
-                        # defaults
+                        # default channel
                         ch = CHANNEL
-                        dest = None  # nodeNum (int) for direct messages
+                        dest_id = None  # Meshtastic destinationId like "!9e019b00"
 
                         if selector.startswith("chan:"):
                             try:
@@ -300,53 +301,21 @@ def main():
                             except Exception:
                                 ch = CHANNEL
 
-                        elif selector.startswith("dm:") or selector.startswith("mt:"):
-                            # direct message by nodeNum
+                        elif selector.startswith("dm:"):
+                            # dm:<node_num_int>
                             try:
-                                dest = int(selector.split(":", 1)[1])
+                                nn = int(selector.split(":", 1)[1])
+                                dest_id = f"!{nn:08x}"   # Meshtastic node id format (matches iface.nodes keys)
                             except Exception:
-                                dest = None
+                                dest_id = None
 
-                        # send over meshtastic
-                            if dest is not None:
-                                iface.sendText(txt, destinationId=dest, channelIndex=ch)
-                                print(f"[MESH] tx dm mt:{dest} (chan:{ch}): {txt}", flush=True)
-                            else:
-                                selector = (job.get("selector") or f"chan:{CHANNEL}").strip()
-                                sel = selector.lower()
-
-                                try:
-                                    if sel.startswith("chan:"):
-                                        try:
-                                            ch = int(sel.split(":", 1)[1])
-                                        except Exception:
-                                            ch = CHANNEL
-
-                                        # ✅ explicit broadcast
-                                        iface.sendText(txt, channelIndex=ch, destinationId=4294967295)
-                                        print(f"[MESH] tx broadcast chan:{ch}: {txt}", flush=True)
-
-                                    elif sel.startswith("dm:"):
-                                        # DM by nodeNum
-                                        try:
-                                            nn = int(sel.split(":", 1)[1])
-                                        except Exception:
-                                            nn = None
-
-                                        if not nn:
-                                            raise ValueError(f"bad dm selector: {selector}")
-
-                                        iface.sendText(txt, destinationId=nn, channelIndex=CHANNEL)
-                                        print(f"[MESH] tx dm:{nn}: {txt}", flush=True)
-
-                                    else:
-                                        # fallback: treat unknown as broadcast on default channel
-                                        iface.sendText(txt, channelIndex=CHANNEL, destinationId=4294967295)
-                                        print(f"[MESH] tx fallback broadcast {selector}: {txt}", flush=True)
-
-                                except Exception as e:
-                                    print("[MESH] tx send failed:", repr(e), "job=", job, flush=True)
-                                    raise
+                        # send
+                        if dest_id:
+                            iface.sendText(txt, destinationId=dest_id, channelIndex=ch)
+                            print(f"[MESH] tx dm:{dest_id} ch:{ch}: {txt}", flush=True)
+                        else:
+                            iface.sendText(txt, channelIndex=ch)
+                            print(f"[MESH] tx chan:{ch}: {txt}", flush=True)
 
                         # ack
                         jid = job.get("job_id")
