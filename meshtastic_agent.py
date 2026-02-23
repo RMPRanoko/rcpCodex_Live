@@ -83,6 +83,20 @@ def on_receive(packet, interface):  # pubsub signature
         frm = packet.get("from")  # nodeNum (int)
         src = f"mt:{frm}" if frm is not None else "mt:unknown"
 
+        # name lookup
+        shortName = None
+        longName = None
+        try:
+            # interface.nodes keys are like '!9e019b00' and contain 'num'
+            for k, n in (getattr(interface, "nodes", {}) or {}).items():
+                if isinstance(n, dict) and n.get("num") == frm:
+                    u = (n.get("user") or {})
+                    shortName = u.get("shortName")
+                    longName = u.get("longName")
+                    break
+        except Exception:
+            pass
+
         # meta (useful later for signal charts)
         meta = {
             "channel": decoded.get("channel"),
@@ -91,6 +105,8 @@ def on_receive(packet, interface):  # pubsub signature
             "rxSnr": packet.get("rxSnr"),
             "hopLimit": packet.get("hopLimit"),
             "wantAck": packet.get("wantAck"),
+            "shortName": shortName,
+            "longName": longName,
         }
 
         to_num = packet.get("to")
@@ -296,8 +312,41 @@ def main():
                                 iface.sendText(txt, destinationId=dest, channelIndex=ch)
                                 print(f"[MESH] tx dm mt:{dest} (chan:{ch}): {txt}", flush=True)
                             else:
-                                iface.sendText(txt, channelIndex=ch)
-                                print(f"[MESH] tx chan:{ch}: {txt}", flush=True)
+                                selector = (job.get("selector") or f"chan:{CHANNEL}").strip()
+                                sel = selector.lower()
+
+                                try:
+                                    if sel.startswith("chan:"):
+                                        try:
+                                            ch = int(sel.split(":", 1)[1])
+                                        except Exception:
+                                            ch = CHANNEL
+
+                                        # ✅ explicit broadcast
+                                        iface.sendText(txt, channelIndex=ch, destinationId=4294967295)
+                                        print(f"[MESH] tx broadcast chan:{ch}: {txt}", flush=True)
+
+                                    elif sel.startswith("dm:"):
+                                        # DM by nodeNum
+                                        try:
+                                            nn = int(sel.split(":", 1)[1])
+                                        except Exception:
+                                            nn = None
+
+                                        if not nn:
+                                            raise ValueError(f"bad dm selector: {selector}")
+
+                                        iface.sendText(txt, destinationId=nn, channelIndex=CHANNEL)
+                                        print(f"[MESH] tx dm:{nn}: {txt}", flush=True)
+
+                                    else:
+                                        # fallback: treat unknown as broadcast on default channel
+                                        iface.sendText(txt, channelIndex=CHANNEL, destinationId=4294967295)
+                                        print(f"[MESH] tx fallback broadcast {selector}: {txt}", flush=True)
+
+                                except Exception as e:
+                                    print("[MESH] tx send failed:", repr(e), "job=", job, flush=True)
+                                    raise
 
                         # ack
                         jid = job.get("job_id")

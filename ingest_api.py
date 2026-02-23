@@ -753,15 +753,96 @@ class IngestMsgIn(BaseModel):
     meta: Optional[dict] = None
 
 
+def ensure_room_exists(db, room_id: str, *, name: str | None = None, vis: str = "private"):
+    now = int(time.time())
+    rid = (room_id or "").strip()
+    if not rid:
+        return
+
+    # If already exists, just bump updated_ts
+    row = db.execute("SELECT room_id FROM mcn_room WHERE room_id=?", (rid,)).fetchone()
+    if row:
+        db.execute("UPDATE mcn_room SET updated_ts=? WHERE room_id=?", (now, rid))
+        return
+
+    # Create minimal room
+    rname = (name or rid).strip()[:80]
+    db.execute("""
+      INSERT INTO mcn_room (room_id, name, vis, policy_json, created_ts, updated_ts)
+      VALUES (?, ?, ?, ?, ?, ?)
+    """, (rid, rname, vis, "{}", now, now))
+
+def ensure_room_route(db, room_id: str, fabric: str, selector: str, meta: dict | None = None, enabled: int = 1):
+    now = int(time.time())
+    db.execute("""
+      INSERT OR IGNORE INTO mcn_room_route
+        (room_id, fabric, selector, meta_json, enabled, updated_ts)
+      VALUES (?,?,?,?,?,?)
+    """, (room_id, fabric, selector, _j(meta or {}), int(enabled), now))
+
 @app.post("/admin/ingest_message")
 def ingest_message(body: IngestMsgIn):
     now = _now()
 
-    fabric = (body.fabric or "").strip()
+    fabric = (body.fabric or "").strip().lower()
     text = (body.text or "").strip()
     if not fabric or not text:
         return JSONResponse({"ok": False, "error": "fabric_and_text_required"}, status_code=400)
 
+    # ---- Determine room id ----
+    rid = (body.room_id or "").strip()
+    if not rid:
+        rid = "ops"  # fallback default
+
+    # ---- Optional: normalize inbound DM rooms ----
+    if fabric == "meshtastic":
+        # If this looks like a DM room or selector
+        if rid.startswith("dm_mt_") or (body.dst or "").startswith("dm:"):
+            try:
+                if body.src and body.src.startswith("mt:"):
+                    nn = int(body.src.split(":", 1)[1])
+                    rid = f"dm_mt_{nn}"
+            except Exception:
+                pass
+
+    # ---- Ensure room exists (fix FK crash) ----
+    default_name = None
+    if rid.startswith("dm_mt_"):
+        default_name = f"DM: {body.src or rid}"
+
+    ensure_room_exists(keyring_store.db, rid, name=default_name, vis="private")
+
+    # If we learned a better name, upgrade DM room name
+    if rid.startswith("dm_mt_"):
+        try:
+            meta = body.meta or {}
+            nick = (meta.get("shortName") or meta.get("longName") or "").strip()
+            if nick:
+                nowi = int(time.time())
+                keyring_store.db.execute(
+                    "UPDATE mcn_room SET name=?, updated_ts=? WHERE room_id=?",
+                    (f"DM: {nick}", nowi, rid)
+                )
+        except Exception:
+            pass
+
+    # ---- Ensure DM route exists (so reply works) ----
+    if rid.startswith("dm_mt_"):
+        try:
+            node_num = int(rid.split("_", 2)[2])
+        except Exception:
+            node_num = None
+
+        if node_num:
+            ensure_room_route(
+                keyring_store.db,
+                rid,
+                fabric="meshtastic",
+                selector=f"dm:{node_num}",
+                meta={}
+            )
+
+    # ---- NOW insert message ----
     msg_id = make_msg_id(fabric, body.src, now, text)
 
     keyring_store.db.execute("""
@@ -770,7 +851,7 @@ def ingest_message(body: IngestMsgIn):
       VALUES(?,?,?,?,?,?,?,?,?)
     """, (
         msg_id,
-        body.room_id,
+        rid,
         fabric,
         body.src,
         body.dst,
@@ -780,41 +861,11 @@ def ingest_message(body: IngestMsgIn):
         _j(body.meta)
     ))
 
-    # --- NEW: make meshtastic senders show up in MCN Nodes + transport badges ---
-    if fabric.lower() == "meshtastic" and body.src:
-        import hashlib
-
-        # Stable 32-byte node id derived from the meshtastic sender string (e.g. "mt:2650905344")
-        nid = hashlib.sha256(body.src.encode("utf-8")).digest()
-
-        upsert_node_seen(keyring_store.db, nid, now, state="online")
-        upsert_transport_last(
-            keyring_store.db,
-            nid,
-            transport="meshtastic",
-            status="up",
-            now_ts=now,
-            quality=None,
-            latency_ms=None,
-            hop_count=None,
-            meta={"src": body.src, "dst": body.dst},
-            source="observed",
-        )
-        add_event(
-            keyring_store.db,
-            nid,
-            "meshtastic_rx",
-            f"Meshtastic message from {body.src}",
-            now,
-            actor_type="system",
-            details={"room_id": body.room_id, "dst": body.dst},
-        )
-
     keyring_store.db.commit()
 
     emit({
         "type": "MSG",
-        "room_id": body.room_id,
+        "room_id": rid,
         "fabric": fabric,
         "src": body.src,
         "dst": body.dst,
@@ -852,12 +903,12 @@ def tx_enqueue(body: TxEnqueueIn):
 @app.get("/admin/tx/next")
 def tx_next(fabric: str = "meshtastic"):
     now = _now()
-    fabric = (fabric or "").strip()
+    fabric = (fabric or "").strip().lower()
 
     row = keyring_store.db.execute("""
       SELECT job_id, fabric, room_id, selector, dst, body, meta_json, created_ts
       FROM mcn_tx_job
-      WHERE status='queued' AND fabric=?
+      WHERE status='queued' AND lower(fabric)=?
       ORDER BY created_ts ASC
       LIMIT 1
     """, (fabric,)).fetchone()
@@ -1397,28 +1448,30 @@ def room_send(room_id: str, body: RoomSendIn):
         return JSONResponse({"ok": False, "error": "empty_text"}, status_code=400)
 
     # choose routes:
-    routes = []
     if body.fabric and body.selector:
         routes = [{"fabric": body.fabric.strip(), "selector": body.selector.strip(), "meta": {}}]
     else:
         routes = _room_routes(room_id)
 
+    # Self-heal ops ONLY if there are no configured routes
+    if not routes and room_id == "ops":
+        ensure_room_route(keyring_store.db, "ops", "meshtastic", "chan:0", meta={"auto": True}, enabled=1)
+        keyring_store.db.commit()
+        routes = _room_routes("ops")
+
     if not routes:
-        # still store as local note (useful), but warn
         routes = [{"fabric": "local", "selector": "room", "meta": {"note": "no_routes_configured"}}]
 
-    # For v1: write ONE message row per send (not per route)
     fabric0 = routes[0]["fabric"]
     msg_id = make_msg_id(fabric0, src="operator", ts=now, body=text)
 
-        # enqueue tx jobs for adapters (v1: only meshtastic)
+    # enqueue tx jobs
     for r in routes:
         if (r.get("fabric") or "").lower() == "meshtastic":
             keyring_store.db.execute("""
               INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, body, meta_json, status)
               VALUES(?,?,?,?,?,?, 'queued')
             """, (now, "meshtastic", room_id, r.get("selector"), text, _j({"routes": routes})))
-    keyring_store.db.commit()
 
     keyring_store.db.execute("""
       INSERT OR REPLACE INTO mcn_message(msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
@@ -1429,7 +1482,6 @@ def room_send(room_id: str, body: RoomSendIn):
               details={"room_id": room_id, "routes": routes})
     keyring_store.db.commit()
 
-    # emit for UI
     emit({
         "type": "MSG",
         "room_id": room_id,
@@ -1442,6 +1494,31 @@ def room_send(room_id: str, body: RoomSendIn):
     })
 
     return {"ok": True, "msg_id": msg_id, "routes": routes}
+
+@app.post("/admin/rooms/{room_id}/ensure_default")
+def ensure_default_room(room_id: str):
+    now = _now()
+
+    rid = (room_id or "").strip()
+    if not rid:
+        return JSONResponse({"ok": False, "error": "bad_room_id"}, status_code=400)
+
+    # Ensure room exists
+    ensure_room_exists(keyring_store.db, rid, name=("Ops" if rid == "ops" else rid), vis="private")
+
+    # Default ops route (Meshtastic channel 0)
+    if rid == "ops":
+        ensure_room_route(
+            keyring_store.db,
+            rid,
+            fabric="meshtastic",
+            selector="chan:0",
+            meta={"note": "default ops channel"},
+            enabled=1
+        )
+
+    keyring_store.db.commit()
+    return {"ok": True, "room_id": rid}
 
 @app.get("/", response_class=HTMLResponse)
 def index():

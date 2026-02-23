@@ -861,7 +861,16 @@ async function openRoom(roomId) {
   }
 
   chat.innerHTML = items.map(m => {
-    const who = m.src || "unknown";
+  function prettyWho(m) {
+    // prefer explicit meta short/long
+    const meta = m.meta || {};
+    const nick = meta.shortName || meta.longName;
+    if (nick) return nick;
+
+    // fallback: show mt:123 as-is
+    return m.src || "unknown";
+    }
+    const who = prettyWho(m);
     const when = tsToLocal(m.ts);
     const fabric = m.fabric || "";
     return `
