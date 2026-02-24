@@ -22,6 +22,8 @@ from fastapi.responses import HTMLResponse
 from ui import UI_HTML
 
 from collections import deque
+from rooms_schema import ensure_meshtastic_schema
+from rooms_schema import upsert_mesh_node
 
 from mcn_schema import (
     ensure_mcn_schema,
@@ -57,6 +59,7 @@ def ensure_labels_db():
 ensure_labels_db()
 ensure_mcn_schema(keyring_store.db)
 ensure_rooms_schema(keyring_store.db)
+ensure_meshtastic_schema(keyring_store.db)
 tam_store = TAMStoreSQLite(DB_PATH)
 
 # Replay protection (in-memory)
@@ -1519,6 +1522,107 @@ def ensure_default_room(room_id: str):
 
     keyring_store.db.commit()
     return {"ok": True, "room_id": rid}
+
+from pydantic import BaseModel
+from typing import Optional, List
+
+class MeshNodeIn(BaseModel):
+    node_num: int
+    node_id: str
+    short_name: Optional[str] = None
+    long_name: Optional[str] = None
+    hw_model: Optional[str] = None
+    role: Optional[str] = None
+    last_heard_ts: Optional[int] = None
+    hops_away: Optional[int] = None
+    snr: Optional[float] = None
+    rssi: Optional[float] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    alt: Optional[int] = None
+
+class MeshNodesUpsertIn(BaseModel):
+    fabric: str = "meshtastic"
+    nodes: List[MeshNodeIn] = []
+
+@app.post("/admin/meshtastic/nodes_upsert")
+def meshtastic_nodes_upsert(body: MeshNodesUpsertIn):
+    now = _now()
+    fabric = (body.fabric or "meshtastic").strip().lower()
+
+    n = 0
+    for it in (body.nodes or []):
+        try:
+            upsert_mesh_node(
+                keyring_store.db,
+                fabric=fabric,
+                node_num=int(it.node_num),
+                node_id=str(it.node_id),
+                short_name=(it.short_name or None),
+                long_name=(it.long_name or None),
+                hw_model=(it.hw_model or None),
+                role=(it.role or None),
+                last_heard_ts=(int(it.last_heard_ts) if it.last_heard_ts is not None else None),
+                hops_away=(int(it.hops_away) if it.hops_away is not None else None),
+                snr=(float(it.snr) if it.snr is not None else None),
+                rssi=(float(it.rssi) if it.rssi is not None else None),
+                lat=(float(it.lat) if it.lat is not None else None),
+                lon=(float(it.lon) if it.lon is not None else None),
+                alt=(int(it.alt) if it.alt is not None else None),
+                now_ts=now,
+            )
+            n += 1
+        except Exception:
+            # best-effort: skip bad row
+            continue
+
+    keyring_store.db.commit()
+
+    emit({"type": "MESH_DIR", "fabric": fabric, "count": n, "ts": now})
+    return {"ok": True, "count": n}
+
+@app.get("/mesh/nodes")
+def mesh_nodes(fabric: str = "meshtastic", limit: int = 200):
+    fabric = (fabric or "").strip().lower()
+    limit = max(1, min(int(limit or 200), 2000))
+
+    rows = keyring_store.db.execute("""
+      SELECT fabric, node_num, node_id,
+             short_name, long_name, hw_model, role,
+             last_heard_ts, hops_away, snr, rssi,
+             lat, lon, alt, updated_ts
+      FROM mcn_mesh_node
+      WHERE lower(fabric)=?
+      ORDER BY updated_ts DESC
+      LIMIT ?
+    """, (fabric, limit)).fetchall()
+
+    items = []
+    for r in rows:
+        (fabric, node_num, node_id,
+         short_name, long_name, hw_model, role,
+         last_heard_ts, hops_away, snr, rssi,
+         lat, lon, alt, updated_ts) = r
+
+        items.append({
+            "fabric": fabric,
+            "node_num": int(node_num),
+            "node_id": node_id,
+            "short_name": short_name,
+            "long_name": long_name,
+            "hw_model": hw_model,
+            "role": role,
+            "last_heard_ts": last_heard_ts,
+            "hops_away": hops_away,
+            "snr": snr,
+            "rssi": rssi,
+            "lat": lat,
+            "lon": lon,
+            "alt": alt,
+            "updated_ts": int(updated_ts),
+        })
+
+    return {"ok": True, "items": items}
 
 @app.get("/", response_class=HTMLResponse)
 def index():

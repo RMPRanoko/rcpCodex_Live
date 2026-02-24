@@ -68,6 +68,110 @@ def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta:
     except Exception as e:
         print("[MESH] ingest exception:", repr(e), flush=True)
 
+def post_nodes_directory(iface):
+    """
+    Periodically publish Meshtastic node directory into mcn_mesh_node.
+    Uses iface.nodes (dict keyed by '!xxxxxxxx').
+
+    This is best-effort and must never crash the agent.
+    """
+    try:
+        nodes = getattr(iface, "nodes", None)
+        if not isinstance(nodes, dict) or not nodes:
+            # nodes may take a few seconds after connect
+            print("[MESH] directory push: iface.nodes empty/not ready", flush=True)
+            return
+
+        out = []
+        for k, n in nodes.items():
+            if not isinstance(n, dict):
+                continue
+
+            num = n.get("num")
+            if not isinstance(num, int):
+                continue
+
+            user = n.get("user") or {}
+            if not isinstance(user, dict):
+                user = {}
+
+            pos = n.get("position") or {}
+            if not isinstance(pos, dict):
+                pos = {}
+
+            # Prefer explicit fields when present
+            node_id = user.get("id") or k  # usually '!xxxxxxxx'
+            short_name = user.get("shortName")
+            long_name  = user.get("longName")
+            hw_model   = user.get("hwModel")
+            role       = user.get("role")
+
+            last_heard = n.get("lastHeard")
+            hops_away  = n.get("hopsAway")
+            snr        = n.get("snr")
+
+            # RSSI isn’t always in iface.nodes; keep best-effort
+            rssi = n.get("rssi") or n.get("rxRssi")
+
+            lat = pos.get("latitude")
+            lon = pos.get("longitude")
+            alt = pos.get("altitude")
+
+            # Some firmwares only provide latitudeI/longitudeI, but you showed latitude/longitude are present.
+            # If only latitudeI exists, it’s 1e-7 scaled:
+            if (lat is None) and isinstance(pos.get("latitudeI"), int):
+                lat = pos["latitudeI"] / 1e7
+            if (lon is None) and isinstance(pos.get("longitudeI"), int):
+                lon = pos["longitudeI"] / 1e7
+
+            # lastHeard can be missing; keep None
+            if isinstance(last_heard, (int, float)):
+                last_heard = int(last_heard)
+            else:
+                last_heard = None
+
+            out.append({
+                "node_num": num,
+                "node_id": str(node_id),
+                "short_name": str(short_name) if short_name is not None else None,
+                "long_name": str(long_name) if long_name is not None else None,
+                "hw_model": str(hw_model) if hw_model is not None else None,
+                "role": str(role) if role is not None else None,
+                "last_heard_ts": last_heard,
+                "hops_away": int(hops_away) if isinstance(hops_away, (int, float)) else None,
+                "snr": float(snr) if isinstance(snr, (int, float)) else None,
+                "rssi": float(rssi) if isinstance(rssi, (int, float)) else None,
+                "lat": float(lat) if isinstance(lat, (int, float)) else None,
+                "lon": float(lon) if isinstance(lon, (int, float)) else None,
+                "alt": int(alt) if isinstance(alt, (int, float)) else None,
+            })
+
+        if not out:
+            print("[MESH] directory push: no usable nodes in iface.nodes", flush=True)
+            return
+
+        payload = {"fabric": "meshtastic", "nodes": out}
+        url = f"{MCN_API}/admin/meshtastic/nodes_upsert"
+
+        print(f"[MESH] directory push: nodes={len(out)}", flush=True)
+        r = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
+        if r.status_code != 200:
+            print("[MESH] directory push failed:", r.status_code, r.text[:200], flush=True)
+            return
+
+        try:
+            j = r.json()
+        except Exception:
+            j = None
+
+        if isinstance(j, dict) and j.get("ok"):
+            print(f"[MESH] directory push OK (count={j.get('count')})", flush=True)
+        else:
+            print("[MESH] directory push bad response:", (r.text or "")[:200], flush=True)
+
+    except Exception as e:
+        print("[MESH] directory push exception:", repr(e), flush=True)
+
 def on_receive(packet, interface):  # pubsub signature
     """
     packet is a dict from meshtastic.
@@ -268,16 +372,31 @@ def main():
             last_telemetry = 0
             TELEMETRY_EVERY = float(os.environ.get("MCN_TELEMETRY_EVERY", "15"))
 
-            while True:
-                # --- telemetry tick (non-blocking) ---
-                try:
-                    if (time.time() - last_telemetry) >= TELEMETRY_EVERY:
-                        poll_telemetry(iface)
-                        last_telemetry = time.time()
-                except Exception as e:
-                    print("[MESH] telemetry error:", repr(e), flush=True)
+            last_dir = 0.0
+            last_tel = 0.0
+            DIR_EVERY = float(os.environ.get("MCN_DIR_EVERY", "15"))
+            TEL_EVERY = float(os.environ.get("MCN_TELEMETRY_EVERY", "15"))
 
-                # poll for outbound jobs
+            while True:
+                now_s = time.time()
+
+                # Directory push (names/hops/gps/etc)
+                if now_s - last_dir >= DIR_EVERY:
+                    last_dir = now_s
+                    try:
+                        post_nodes_directory(iface)
+                    except Exception as e:
+                        print("[MESH] directory error:", repr(e), flush=True)
+
+                # Telemetry poll (optional extra stats)
+                if now_s - last_tel >= TEL_EVERY:
+                    last_tel = now_s
+                    try:
+                        poll_telemetry(iface)
+                    except Exception as e:
+                        print("[MESH] telemetry error:", repr(e), flush=True)
+
+                # poll for outbound jobs...
                 try:
                     res = requests.get(
                         f"{MCN_API}/admin/tx/next",

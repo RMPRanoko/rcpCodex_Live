@@ -62,6 +62,99 @@ CREATE TABLE IF NOT EXISTS mcn_tx_job (
 );
 """)
 
+def ensure_meshtastic_schema(db):
+    db.execute("""
+    CREATE TABLE IF NOT EXISTS mcn_mesh_node (
+      fabric        TEXT NOT NULL,
+      node_num      INTEGER NOT NULL,
+      node_id       TEXT NOT NULL,
+      short_name    TEXT,
+      long_name     TEXT,
+      hw_model      TEXT,
+      role          TEXT,
+      last_heard_ts INTEGER,
+      hops_away     INTEGER,
+      snr           REAL,
+      rssi          REAL,
+      lat           REAL,
+      lon           REAL,
+      alt           INTEGER,
+      updated_ts    INTEGER NOT NULL,
+      PRIMARY KEY(fabric, node_num)
+    );
+    """)
+
+    db.execute("""
+    CREATE INDEX IF NOT EXISTS idx_mcn_mesh_node_updated
+    ON mcn_mesh_node(updated_ts DESC);
+    """)
+
+def upsert_mesh_node(
+    db,
+    *,
+    fabric: str,
+    node_num: int,
+    node_id: str,
+    short_name: str | None = None,
+    long_name: str | None = None,
+    hw_model: str | None = None,
+    role: str | None = None,
+    last_heard_ts: int | None = None,
+    hops_away: int | None = None,
+    snr: float | None = None,
+    rssi: float | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    alt: int | None = None,
+    now_ts: int | None = None,
+):
+    import time
+    now = int(now_ts or time.time())
+
+    db.execute(
+        """
+        INSERT INTO mcn_mesh_node(
+          fabric, node_num, node_id,
+          short_name, long_name, hw_model, role,
+          last_heard_ts, hops_away, snr, rssi,
+          lat, lon, alt,
+          updated_ts
+        )
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(fabric, node_num) DO UPDATE SET
+          node_id=excluded.node_id,
+          short_name=COALESCE(excluded.short_name, mcn_mesh_node.short_name),
+          long_name=COALESCE(excluded.long_name, mcn_mesh_node.long_name),
+          hw_model=COALESCE(excluded.hw_model, mcn_mesh_node.hw_model),
+          role=COALESCE(excluded.role, mcn_mesh_node.role),
+          last_heard_ts=COALESCE(excluded.last_heard_ts, mcn_mesh_node.last_heard_ts),
+          hops_away=COALESCE(excluded.hops_away, mcn_mesh_node.hops_away),
+          snr=COALESCE(excluded.snr, mcn_mesh_node.snr),
+          rssi=COALESCE(excluded.rssi, mcn_mesh_node.rssi),
+          lat=COALESCE(excluded.lat, mcn_mesh_node.lat),
+          lon=COALESCE(excluded.lon, mcn_mesh_node.lon),
+          alt=COALESCE(excluded.alt, mcn_mesh_node.alt),
+          updated_ts=excluded.updated_ts
+        """,
+        (
+            fabric,
+            int(node_num),
+            str(node_id),
+            short_name,
+            long_name,
+            hw_model,
+            role,
+            last_heard_ts,
+            hops_away,
+            snr,
+            rssi,
+            lat,
+            lon,
+            alt,
+            now,
+        ),
+    )
+
     db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_tx_job_status ON mcn_tx_job(status, created_ts);")
     db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_message_room_ts ON mcn_message(room_id, ts DESC);")
     db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_message_fabric_ts ON mcn_message(fabric, ts DESC);")
