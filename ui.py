@@ -167,6 +167,38 @@ UI_HTML = r"""<!doctype html>
       <h2 style="font-size:14px;margin:0 0 6px 0;">Mesh map</h2>
       <div class="muted" style="margin-bottom:6px;">Centered on the selected node (click nodes to open details)</div>
       <div id="meshmap" class="card" style="border:none; padding:0; background:transparent;"></div>
+<div class="sep"></div>
+<h2 style="font-size:14px;margin:0 0 6px 0;">Meshtastic directory</h2>
+<div class="muted" style="margin-bottom:8px;">Names/models/hops/GPS seen via gateway</div>
+
+<div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
+  <input id="q_mesh" placeholder="Search mesh (name, id, num)…"
+         style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <select id="sort_mesh"
+          style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+    <option value="last">Sort: last heard</option>
+    <option value="hops">Sort: hops</option>
+    <option value="name">Sort: name</option>
+  </select>
+</div>
+
+<div style="max-height: 340px; overflow:auto; border:1px solid #eee; border-radius:12px;">
+  <table id="mesh_nodes">
+    <thead>
+      <tr>
+        <th>Node</th>
+        <th>Name</th>
+        <th>HW</th>
+        <th>Hops</th>
+        <th>Last</th>
+        <th>DM</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<div id="mesh_msg" class="muted" style="margin-top:8px;"></div>
       </div>
     </div>
 
@@ -193,6 +225,7 @@ let IN_OPENNODE = false;       // prevents re-entrant openNode loops
 let PAUSE_AUTO_UNTIL = 0;      // timestamp ms
 let ROOMS = [];
 let ROOM_SELECTED = null;
+let MESH_NODES = [];
 
 function short(hex) {
   if (!hex) return "";
@@ -553,6 +586,7 @@ async function loadAll() {
   await refreshSubjects();
   await refreshGraph();
   await refreshMcnNodes();
+  await refreshMeshNodes();
   await refreshObservedGraph();
   await refreshRooms();
   await refreshObservedStats();
@@ -570,8 +604,10 @@ function startAutoRefresh() {
       await refreshObservedStats();
       await refreshSubjects();
       await refreshGraph();
+      await refreshMeshNodes();
       await refreshObservedGraph();
       if (typeof refreshMcnNodes === "function") await refreshMcnNodes();
+      if (typeof refreshMeshNodes === "function") await refreshMeshNodes();
 
       // Rooms
       if (typeof refreshRooms === "function") await refreshRooms();
@@ -619,6 +655,86 @@ async function refreshMcnNodes() {
   renderMcnNodes();
 }
 
+async function refreshMeshNodes() {
+  try {
+    const data = await fetch(API + "/mesh/nodes?fabric=meshtastic&limit=400").then(r => r.json());
+    MESH_NODES = data.items || [];
+    renderMeshNodes();
+  } catch (e) {
+    console.warn("refreshMeshNodes error", e);
+  }
+}
+
+function meshName(n) {
+  return (n.short_name || n.long_name || n.node_id || ("mt:" + n.node_num) || "").toString();
+}
+
+function renderMeshNodes() {
+  const tbody = document.querySelector("#mesh_nodes tbody");
+  if (!tbody) return;
+
+  const q = (document.getElementById("q_mesh")?.value || "").trim().toLowerCase();
+  const sort = document.getElementById("sort_mesh")?.value || "last";
+
+  let items = (MESH_NODES || []).slice();
+
+  // filter
+  if (q) {
+    items = items.filter(n => {
+      const nm = meshName(n).toLowerCase();
+      const id = (n.node_id || "").toLowerCase();
+      const num = String(n.node_num || "");
+      return nm.includes(q) || id.includes(q) || num.includes(q);
+    });
+  }
+
+  // sort
+  if (sort === "hops") {
+    items.sort((a,b) => (Number(a.hops_away ?? 999) - Number(b.hops_away ?? 999)) ||
+                        (Number(b.last_heard_ts ?? 0) - Number(a.last_heard_ts ?? 0)));
+  } else if (sort === "name") {
+    items.sort((a,b) => meshName(a).localeCompare(meshName(b)) ||
+                        (Number(b.last_heard_ts ?? 0) - Number(a.last_heard_ts ?? 0)));
+  } else {
+    items.sort((a,b) => Number(b.last_heard_ts ?? 0) - Number(a.last_heard_ts ?? 0));
+  }
+
+  tbody.innerHTML = "";
+
+  const maxRows = 120;
+  for (const n of items.slice(0, maxRows)) {
+    const nodeNum = Number(n.node_num || 0);
+    const nodeId = (n.node_id || "");
+    const name = meshName(n);
+    const hw = n.hw_model || "—";
+    const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : String(n.hops_away);
+    const last = n.last_heard_ts ? tsToLocal(n.last_heard_ts) : "—";
+
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="mono">${esc("mt:" + nodeNum)}</td>
+      <td>${esc(name)}</td>
+      <td class="mono">${esc(hw)}</td>
+      <td>${esc(hops)}</td>
+      <td>${esc(last)}</td>
+      <td>
+        <button class="btn" data-dm="${esc(String(nodeNum))}" title="Direct message">DM</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  }
+
+  // wire DM buttons
+  tbody.querySelectorAll("[data-dm]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      pauseAuto();
+      const nodeNum = btn.getAttribute("data-dm");
+      if (!nodeNum) return;
+      await openDmForMeshtastic(nodeNum);
+    });
+  });
+}
+
 async function refreshObservedGraph() {
   const data = await fetch(API + "/graph_observed?limit=2000").then(r => r.json());
   const tbody = document.querySelector("#edges_obs tbody");
@@ -646,6 +762,42 @@ async function refreshObservedStats() {
     map[it.id] = { deg: Number(it.deg||0), last_ts: Number(it.last_ts||0) };
   }
   OBS_STATS = map;
+}
+
+async function openDmForMeshtastic(nodeNumStr) {
+  const out = document.getElementById("mesh_msg");
+  const nodeNum = Number(nodeNumStr);
+
+  if (!Number.isFinite(nodeNum) || nodeNum <= 0) {
+    if (out) out.textContent = "Bad node number.";
+    return;
+  }
+
+  const roomId = `dm_mt_${nodeNum}`;
+  const roomName = `DM: mt:${nodeNum}`;
+
+  if (out) out.textContent = "Opening DM…";
+
+  // Ensure room + route
+  const res = await ensureRoom(roomId, roomName, [
+    {
+      fabric: "meshtastic",
+      selector: `dm:${nodeNum}`,
+      meta: {}
+    }
+  ]);
+
+  if (!res.ok) {
+    if (out) out.textContent = "Error creating DM.";
+    return;
+  }
+
+  await refreshRooms();
+  ROOM_SELECTED = roomId;
+  await openRoom(roomId);
+  renderRooms();
+
+  if (out) out.textContent = "";
 }
 
 function renderMcnNodes() {
@@ -1377,7 +1529,12 @@ document.addEventListener("input", (e) => {
 document.addEventListener("change", (e) => {
   if (e.target && (e.target.id === "sort")) renderSubjects();
 });
-
+document.addEventListener("input", (e) => {
+  if (e.target && e.target.id === "q_mesh") renderMeshNodes();
+});
+document.addEventListener("change", (e) => {
+  if (e.target && e.target.id === "sort_mesh") renderMeshNodes();
+});
 function wireDrawerAutoPause() {
   const drawer = document.getElementById("drawer");
   if (!drawer) return;
