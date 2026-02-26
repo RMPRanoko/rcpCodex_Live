@@ -1581,29 +1581,44 @@ def meshtastic_nodes_upsert(body: MeshNodesUpsertIn):
     emit({"type": "MESH_DIR", "fabric": fabric, "count": n, "ts": now})
     return {"ok": True, "count": n}
 
-@app.get("/mesh/nodes")
-def mesh_nodes(fabric: str = "meshtastic", limit: int = 200):
-    fabric = (fabric or "").strip().lower()
-    limit = max(1, min(int(limit or 200), 2000))
+from fastapi import Query
+import time
 
-    rows = keyring_store.db.execute("""
-      SELECT fabric, node_num, node_id,
-             short_name, long_name, hw_model, role,
-             last_heard_ts, hops_away, snr, rssi,
-             lat, lon, alt, updated_ts
+@app.get("/mesh/nodes")
+def mesh_nodes(
+    fabric: str = "meshtastic",
+    limit: int = 200,
+    offset: int = 0,
+    max_age_sec: int | None = Query(default=None),
+    only_fresh: int = Query(default=0),  # 0/1
+):
+    now = _now()
+    fabric = (fabric or "").strip()
+
+    where = ["fabric=?"]
+    args: list = [fabric]
+
+    if max_age_sec is not None:
+        cutoff = int(now - int(max_age_sec))
+        where.append("(last_heard_ts IS NOT NULL AND last_heard_ts >= ?)")
+        args.append(cutoff)
+
+    sql = f"""
+      SELECT fabric,node_num,node_id,short_name,long_name,hw_model,role,
+             last_heard_ts,hops_away,snr,rssi,lat,lon,alt,updated_ts
       FROM mcn_mesh_node
-      WHERE lower(fabric)=?
-      ORDER BY updated_ts DESC
-      LIMIT ?
-    """, (fabric, limit)).fetchall()
+      WHERE {" AND ".join(where)}
+      ORDER BY COALESCE(last_heard_ts,0) DESC, updated_ts DESC
+      LIMIT ? OFFSET ?
+    """
+    args.extend([int(limit), int(offset)])
+
+    rows = keyring_store.db.execute(sql, tuple(args)).fetchall()
 
     items = []
     for r in rows:
-        (fabric, node_num, node_id,
-         short_name, long_name, hw_model, role,
-         last_heard_ts, hops_away, snr, rssi,
-         lat, lon, alt, updated_ts) = r
-
+        (fabric,node_num,node_id,short_name,long_name,hw_model,role,
+         last_heard_ts,hops_away,snr,rssi,lat,lon,alt,updated_ts) = r
         items.append({
             "fabric": fabric,
             "node_num": int(node_num),
@@ -1612,7 +1627,7 @@ def mesh_nodes(fabric: str = "meshtastic", limit: int = 200):
             "long_name": long_name,
             "hw_model": hw_model,
             "role": role,
-            "last_heard_ts": last_heard_ts,
+            "last_heard_ts": int(last_heard_ts) if last_heard_ts is not None else None,
             "hops_away": hops_away,
             "snr": snr,
             "rssi": rssi,
@@ -1622,7 +1637,7 @@ def mesh_nodes(fabric: str = "meshtastic", limit: int = 200):
             "updated_ts": int(updated_ts),
         })
 
-    return {"ok": True, "items": items}
+    return {"ok": True, "items": items, "now": int(now)}
 
 @app.get("/", response_class=HTMLResponse)
 def index():

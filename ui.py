@@ -167,6 +167,26 @@ UI_HTML = r"""<!doctype html>
       <h2 style="font-size:14px;margin:0 0 6px 0;">Mesh map</h2>
       <div class="muted" style="margin-bottom:6px;">Centered on the selected node (click nodes to open details)</div>
       <div id="meshmap" class="card" style="border:none; padding:0; background:transparent;"></div>
+      <div class="sep"></div>
+      <h2 style="font-size:14px;margin:0 0 6px 0;">Mesh directory</h2>
+
+  <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
+  <label class="muted" style="font-size:12px; display:flex; gap:6px; align-items:center;">
+    <input type="checkbox" id="mesh_hide_stale" checked />
+    Hide stale
+  </label>
+
+  <select id="mesh_fresh_window" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+    <option value="300">Fresh ≤ 5m</option>
+    <option value="1800" selected>Fresh ≤ 30m</option>
+    <option value="7200">Fresh ≤ 2h</option>
+    <option value="86400">Fresh ≤ 24h</option>
+  </select>
+
+  <button id="mesh_refresh" class="btn">Refresh</button>
+</div>
+
+<div id="mesh_dir" style="max-height: 360px; overflow:auto; border:1px solid #eee; border-radius:12px;"></div>
 <div class="sep"></div>
 <h2 style="font-size:14px;margin:0 0 6px 0;">Meshtastic directory</h2>
 <div class="muted" style="margin-bottom:8px;">Names/models/hops/GPS seen via gateway</div>
@@ -226,6 +246,10 @@ let PAUSE_AUTO_UNTIL = 0;      // timestamp ms
 let ROOMS = [];
 let ROOM_SELECTED = null;
 let MESH_NODES = [];
+let MESH_FABRIC = "meshtastic";
+let MESH_HIDE_STALE = true;
+let MESH_MAX_AGE_SEC = 60 * 30; // default 30m
+let MESH_NOW = Math.floor(Date.now()/1000);
 
 function short(hex) {
   if (!hex) return "";
@@ -259,6 +283,23 @@ function esc(s) {
     .replaceAll("&","&amp;")
     .replaceAll("<","&lt;")
     .replaceAll(">","&gt;");
+}
+
+function ago(sec, nowSec) {
+  if (!sec) return "—";
+  let d = Math.max(0, nowSec - sec);
+  if (d < 60) return `${d}s ago`;
+  if (d < 3600) return `${Math.floor(d/60)}m ago`;
+  if (d < 86400) return `${Math.floor(d/3600)}h ago`;
+  return `${Math.floor(d/86400)}d ago`;
+}
+
+function freshClass(lastHeard, nowSec) {
+  if (!lastHeard) return "UNKNOWN";
+  const d = nowSec - lastHeard;
+  if (d <= 60*5) return "TRUSTED";     // “hot”
+  if (d <= 60*30) return "EXP";        // “warm”
+  return "UNKNOWN";                    // “stale”
 }
 
 function iconForTransport(name, status) {
@@ -655,14 +696,74 @@ async function refreshMcnNodes() {
   renderMcnNodes();
 }
 
-async function refreshMeshNodes() {
-  try {
-    const data = await fetch(API + "/mesh/nodes?fabric=meshtastic&limit=400").then(r => r.json());
-    MESH_NODES = data.items || [];
-    renderMeshNodes();
-  } catch (e) {
-    console.warn("refreshMeshNodes error", e);
+function renderMeshDirectory() {
+  const host = document.getElementById("mesh_dir");
+  if (!host) return;
+
+  if (!MESH_NODES.length) {
+    host.innerHTML = `<div class="muted" style="padding:10px;">No mesh nodes.</div>`;
+    return;
   }
+
+  host.innerHTML = MESH_NODES.map(n => {
+  const ts = Math.max(Number(n.last_heard_ts || 0), Number(n.updated_ts || 0)); // ✅ add this
+
+  const st = freshClass(ts, MESH_NOW);  // ✅ use ts
+  const last = ago(ts, MESH_NOW);       // ✅ use ts
+  const title = `${n.long_name || ""} ${n.hw_model || ""}`.trim();
+  const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
+  const hideStale = !!document.getElementById("mesh_hide_stale")?.checked;
+  const win = Number(document.getElementById("mesh_fresh_window")?.value || 1800);
+
+let items = MESH_NODES.slice();
+items.sort((a,b) => Number(b.updated_ts||0) - Number(a.updated_ts||0));
+
+if (hideStale) {
+  const nowSec = MESH_NOW;
+  items = items.filter(n => {
+    const ts = Math.max(Number(n.last_heard_ts||0), Number(n.updated_ts||0));
+    return (nowSec - ts) <= win;
+  });
+}
+
+    return `
+      <div data-meshnode="${n.node_num}"
+           style="padding:8px 10px; border-bottom:1px solid #eee; cursor:pointer;">
+        <div style="display:flex; justify-content:space-between; gap:10px;">
+          <div>
+            <div style="font-size:12px;"><b>${esc(n.short_name || n.node_id || String(n.node_num))}</b></div>
+            <div class="muted" style="font-size:11px;">${esc(title || "—")}</div>
+          </div>
+          <div style="text-align:right;">
+            <div><span class="pill ${st}">${st === "TRUSTED" ? "viable" : (st === "EXP" ? "warm" : "stale")}</span></div>
+            <div class="muted" style="font-size:11px;">${esc(last)} • hops=${esc(String(hops))}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  host.querySelectorAll("[data-meshnode]").forEach(el => {
+    el.addEventListener("click", () => {
+      pauseAuto();
+      const nodeNum = el.getAttribute("data-meshnode");
+      // optional: open details drawer or auto-DM etc.
+      // openMeshNode(nodeNum);
+    });
+  });
+}
+
+async function refreshMeshNodes() {
+  const params = new URLSearchParams();
+  params.set("fabric", MESH_FABRIC);
+  params.set("limit", "200");
+  if (MESH_HIDE_STALE) params.set("max_age_sec", String(MESH_MAX_AGE_SEC));
+
+  const data = await fetch(API + "/mesh/nodes?" + params.toString()).then(r => r.json());
+  MESH_NODES = data.items || [];
+  MESH_NOW = data.now || Math.floor(Date.now()/1000);
+
+  renderMeshDirectory();
 }
 
 function meshName(n) {
@@ -1531,6 +1632,22 @@ document.addEventListener("change", (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target && e.target.id === "q_mesh") renderMeshNodes();
+});
+document.getElementById("mesh_hide_stale")?.addEventListener("change", async (e) => {
+  pauseAuto();
+  MESH_HIDE_STALE = !!e.target.checked;
+  await refreshMeshNodes();
+});
+
+document.getElementById("mesh_fresh_window")?.addEventListener("change", async (e) => {
+  pauseAuto();
+  MESH_MAX_AGE_SEC = Number(e.target.value || 1800);
+  await refreshMeshNodes();
+});
+
+document.getElementById("mesh_refresh")?.addEventListener("click", async () => {
+  pauseAuto();
+  await refreshMeshNodes();
 });
 document.addEventListener("change", (e) => {
   if (e.target && e.target.id === "sort_mesh") renderMeshNodes();
