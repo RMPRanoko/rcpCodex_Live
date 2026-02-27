@@ -700,31 +700,44 @@ function renderMeshDirectory() {
   const host = document.getElementById("mesh_dir");
   if (!host) return;
 
-  if (!MESH_NODES.length) {
+  const hideStale = !!document.getElementById("mesh_hide_stale")?.checked;
+
+  // selected freshness window in seconds (5m/30m/2h/24h)
+  const winSec = parseInt(document.getElementById("mesh_fresh_window")?.value || "1800", 10) || 1800;
+
+  // always use seconds
+  const nowSec = (typeof MESH_NOW === "number" && MESH_NOW > 0)
+    ? MESH_NOW
+    : Math.floor(Date.now() / 1000);
+
+  let items = (MESH_NODES || []).slice();
+
+  // sort newest first (by your agent refresh OR last-heard)
+  items.sort((a, b) => {
+    const ta = Math.max(Number(a.last_heard_ts || 0), Number(a.updated_ts || 0));
+    const tb = Math.max(Number(b.last_heard_ts || 0), Number(b.updated_ts || 0));
+    return tb - ta;
+  });
+  console.log("mesh filter", { hideStale, winSec, nowSec, sample: items[0] });
+  if (hideStale) {
+    items = items.filter(n => {
+      const ts = Math.max(Number(n.last_heard_ts || 0), Number(n.updated_ts || 0));
+      if (!ts) return false;
+      return (nowSec - ts) <= winSec;
+    });
+  }
+
+  if (!items.length) {
     host.innerHTML = `<div class="muted" style="padding:10px;">No mesh nodes.</div>`;
     return;
   }
 
-  host.innerHTML = MESH_NODES.map(n => {
-  const ts = Math.max(Number(n.last_heard_ts || 0), Number(n.updated_ts || 0)); // ✅ add this
-
-  const st = freshClass(ts, MESH_NOW);  // ✅ use ts
-  const last = ago(ts, MESH_NOW);       // ✅ use ts
-  const title = `${n.long_name || ""} ${n.hw_model || ""}`.trim();
-  const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
-  const hideStale = !!document.getElementById("mesh_hide_stale")?.checked;
-  const win = Number(document.getElementById("mesh_fresh_window")?.value || 1800);
-
-let items = MESH_NODES.slice();
-items.sort((a,b) => Number(b.updated_ts||0) - Number(a.updated_ts||0));
-
-if (hideStale) {
-  const nowSec = MESH_NOW;
-  items = items.filter(n => {
-    const ts = Math.max(Number(n.last_heard_ts||0), Number(n.updated_ts||0));
-    return (nowSec - ts) <= win;
-  });
-}
+  host.innerHTML = items.map(n => {
+    const ts = Math.max(Number(n.last_heard_ts || 0), Number(n.updated_ts || 0));
+    const st = freshClass(ts, nowSec);
+    const last = ago(ts, nowSec);
+    const title = `${n.long_name || ""} ${n.hw_model || ""}`.trim();
+    const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
 
     return `
       <div data-meshnode="${n.node_num}"
@@ -747,7 +760,6 @@ if (hideStale) {
     el.addEventListener("click", () => {
       pauseAuto();
       const nodeNum = el.getAttribute("data-meshnode");
-      // optional: open details drawer or auto-DM etc.
       // openMeshNode(nodeNum);
     });
   });
