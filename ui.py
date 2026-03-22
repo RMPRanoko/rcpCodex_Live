@@ -41,7 +41,28 @@ UI_HTML = r"""<!doctype html>
     .edgeDim { opacity: 0.30; }
     .edgeNorm { opacity: 0.55; }
     .nodeLabel { pointer-events:none; }
+  #gpsmap {
+  height: 360px;
+  border: 1px solid #eee;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.leaflet-popup-content {
+  font-size: 12px;
+  line-height: 1.45;
+}
   </style>
+  <link
+  rel="stylesheet"
+  href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+  crossorigin=""
+/>
+<script
+  src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+  crossorigin=""
+></script>
 </head>
 <body>
   <h1 style="margin:0 0 12px 0;">MCN Control Center</h1>
@@ -51,7 +72,7 @@ UI_HTML = r"""<!doctype html>
     <div class="row">
       <div class="card">
         <h2>Subjects</h2>
-        <div class="muted" style="margin-bottom:8px;">Active nodes seen via TAMs (click a subject)</div>
+        <div class="muted" style="margin-bottom:8px;">Identity / trust subjects. Falls back to live nodes when trust data is not yet present.</div>
 
   <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
     <input id="q" placeholder="Search (id, label, zone)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
@@ -93,11 +114,13 @@ UI_HTML = r"""<!doctype html>
           <table id="mcn_nodes">
             <thead>
               <tr>
-                <th>ID</th>
-                <th>State</th>
-                <th>Transports</th>
-                <th>Last</th>
-              </tr>
+                <tr>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>State</th>
+                  <th>Transports</th>
+                  <th>Last</th>
+                </tr>
             </thead>
             <tbody></tbody>
           </table>
@@ -135,7 +158,7 @@ UI_HTML = r"""<!doctype html>
 
       <div class="card">
         <h2>Edges</h2>
-        <div class="muted" style="margin-bottom:8px;">Signer → Subject (click an id)</div>
+        <div class="muted" style="margin-bottom:8px;">Trust / assertion graph (signer → subject)</div>
         <table id="edges">
           <thead>
             <tr>
@@ -149,7 +172,7 @@ UI_HTML = r"""<!doctype html>
         </table>
       <div class="sep"></div>
       <h2 style="font-size:14px;margin:0 0 6px 0;">Observed Edges</h2>
-      <div class="muted" style="margin-bottom:8px;">Reticulum peer-to-peer (from beacons)</div>
+      <div class="muted" style="margin-bottom:8px;">Observed connectivity and adjacency from live network data</div>
       <table id="edges_obs">
         <thead>
           <tr>
@@ -185,6 +208,12 @@ UI_HTML = r"""<!doctype html>
 
   <button id="mesh_refresh" class="btn">Refresh</button>
 </div>
+
+<div class="sep"></div>
+<h2 style="font-size:14px;margin:0 0 6px 0;">GPS map</h2>
+<div class="muted" style="margin-bottom:8px;">Live positions for GPS-capable nodes</div>
+<div id="gpsmap"></div>
+<div id="gpsmap_msg" class="muted" style="margin-top:8px;"></div>
 
 <div id="mesh_dir" style="max-height: 360px; overflow:auto; border:1px solid #eee; border-radius:12px;"></div>
 <div class="sep"></div>
@@ -250,10 +279,24 @@ let MESH_FABRIC = "meshtastic";
 let MESH_HIDE_STALE = true;
 let MESH_MAX_AGE_SEC = 60 * 30; // default 30m
 let MESH_NOW = Math.floor(Date.now()/1000);
+let GPS_MAP = null;
+let GPS_LAYER = null;
+let GPS_FIRST_FIT = true;
 
 function short(hex) {
   if (!hex) return "";
   return hex.slice(0, 8) + "…" + hex.slice(-6);
+}
+
+function normalizeNodeRef(s) {
+  let v = (s || "").trim().toLowerCase();
+
+  // Meshtastic short form like !2e6714ce
+  if (v.startsWith("!")) {
+    v = v.slice(1);
+  }
+
+  return v;
 }
 
 function normHex(s) {
@@ -319,6 +362,149 @@ function summarizeTransports(list) {
   return list
     .map(t => iconForTransport(t.transport, (t.status || "unknown").toLowerCase()))
     .join(" ");
+}
+
+function getMeshLatLon(n) {
+  const lat =
+    Number(n?.lat ?? n?.latitude ?? n?.gps_lat ?? n?.position?.latitude ?? NaN);
+  const lon =
+    Number(n?.lon ?? n?.lng ?? n?.longitude ?? n?.gps_lon ?? n?.position?.longitude ?? NaN);
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+
+  return { lat, lon };
+}
+
+function gpsFreshness(lastHeardTs, nowSec) {
+  if (!lastHeardTs) return "stale";
+  const age = Math.max(0, nowSec - Number(lastHeardTs || 0));
+  if (age <= 60 * 15) return "active";
+  if (age <= 60 * 90) return "warm";
+  return "stale";
+}
+
+function gpsColorForNode(n, nowSec) {
+  const freshness = gpsFreshness(n.last_heard_ts || n.updated_ts, nowSec);
+  if (freshness === "active") return "#22c55e";
+  if (freshness === "warm") return "#f59e0b";
+  return "#9ca3af";
+}
+
+function gpsPopupHtml(n, nowSec) {
+  const when = n.last_heard_ts ? tsToLocal(n.last_heard_ts) : "—";
+  const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
+  const loc = getMeshLatLon(n);
+  const freshness = gpsFreshness(n.last_heard_ts || n.updated_ts, nowSec);
+
+  return `
+    <div style="min-width:220px;">
+      <div style="font-weight:700; margin-bottom:4px;">${esc(meshName(n))}</div>
+      <div><span class="muted">Node:</span> <span class="mono">${esc(n.node_id || ("mt:" + n.node_num))}</span></div>
+      <div><span class="muted">HW:</span> ${esc(n.hw_model || "—")}</div>
+      <div><span class="muted">Hops:</span> ${esc(String(hops))}</div>
+      <div><span class="muted">Last heard:</span> ${esc(when)}</div>
+      <div><span class="muted">Freshness:</span> ${esc(freshness)}</div>
+      ${
+        loc
+          ? `<div><span class="muted">GPS:</span> ${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}</div>`
+          : ""
+      }
+      ${
+        n?.battery_level !== undefined && n?.battery_level !== null
+          ? `<div><span class="muted">Battery:</span> ${esc(String(n.battery_level))}%</div>`
+          : ""
+      }
+      ${
+        n?.node_id
+          ? `<div style="margin-top:8px;"><button class="btn" data-open-node="${esc(n.node_id)}">Open details</button></div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function initGpsMap() {
+  if (GPS_MAP || typeof L === "undefined") return;
+
+  GPS_MAP = L.map("gpsmap", {
+    zoomControl: true,
+    attributionControl: true,
+  }).setView([39.5, -98.35], 4);
+
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap contributors",
+  }).addTo(GPS_MAP);
+
+  GPS_LAYER = L.layerGroup().addTo(GPS_MAP);
+}
+
+function renderGpsMap() {
+  const msg = document.getElementById("gpsmap_msg");
+  if (!msg) return;
+
+  if (typeof L === "undefined") {
+    msg.textContent = "Leaflet failed to load.";
+    return;
+  }
+
+  initGpsMap();
+  GPS_LAYER.clearLayers();
+
+  const nowSec = MESH_NOW || Math.floor(Date.now() / 1000);
+  const nodes = (MESH_NODES || []).filter(n => getMeshLatLon(n));
+
+  if (!nodes.length) {
+    msg.textContent = "No GPS-capable nodes available.";
+    return;
+  }
+
+  msg.textContent = `${nodes.length} GPS-capable node(s) shown.`;
+
+  const bounds = [];
+
+  for (const n of nodes) {
+    const loc = getMeshLatLon(n);
+    if (!loc) continue;
+
+    const color = gpsColorForNode(n, nowSec);
+
+    const marker = L.circleMarker([loc.lat, loc.lon], {
+      radius: 7,
+      color,
+      weight: 2,
+      fillColor: color,
+      fillOpacity: 0.85,
+    });
+
+    marker.bindPopup(gpsPopupHtml(n, nowSec));
+    marker.on("popupopen", () => {
+      const root = marker.getPopup()?.getElement();
+      const btn = root?.querySelector("[data-open-node]");
+      if (btn) {
+        btn.addEventListener("click", () => {
+          const id = btn.getAttribute("data-open-node");
+          if (id) {
+            pauseAuto();
+            openNode(id);
+          }
+        });
+      }
+    });
+
+    marker.addTo(GPS_LAYER);
+    bounds.push([loc.lat, loc.lon]);
+  }
+
+  if (GPS_FIRST_FIT) {
+    if (bounds.length === 1) {
+      GPS_MAP.setView(bounds[0], 11);
+    } else if (bounds.length > 1) {
+      GPS_MAP.fitBounds(bounds, { padding: [24, 24] });
+    }
+    GPS_FIRST_FIT = false;
+  }
 }
 
 function renderMeshMap(centerIdHex, nodeData, graphData) {
@@ -515,7 +701,6 @@ async function fetchPath(toIdHex) {
   for (const [k, v] of Object.entries(pos)) {
     if (!v || !Number.isFinite(v.x) || !Number.isFinite(v.y)) {
       host.innerHTML = `<div class="muted">Mesh map: bad coordinates for ${esc(k)}</div>`;
-      console.log("BAD POS", k, v, {centerIdHex, neighbors, edges, pos});
     return;
   }
 }
@@ -718,7 +903,6 @@ function renderMeshDirectory() {
     const tb = Math.max(Number(b.last_heard_ts || 0), Number(b.updated_ts || 0));
     return tb - ta;
   });
-  console.log("mesh filter", { hideStale, winSec, nowSec, sample: items[0] });
   if (hideStale) {
     items = items.filter(n => {
       const ts = Math.max(Number(n.last_heard_ts || 0), Number(n.updated_ts || 0));
@@ -776,6 +960,46 @@ async function refreshMeshNodes() {
   MESH_NOW = data.now || Math.floor(Date.now()/1000);
 
   renderMeshDirectory();
+  renderMeshNodes();
+  renderGpsMap();
+  renderMcnNodes();
+}
+
+async function saveNodeSettings(nodeIdHex) {
+  const msg = document.getElementById("nodeSaveMsg");
+  if (msg) msg.textContent = "Saving...";
+
+  const trustTier = document.getElementById("trustTier")?.value || "unknown";
+  const ownerType = document.getElementById("ownerType")?.value || "unknown";
+  const notes = document.getElementById("nodeNotes")?.value || "";
+  const pinBtn = document.getElementById("btnPin");
+  const pinned = pinBtn?.dataset?.pinned === "1";
+
+  const res = await fetch(API + "/mcn/node/" + nodeIdHex, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      pinned,
+      trust_tier: trustTier,
+      owner_type: ownerType,
+      notes,
+    }),
+  }).then(async r => {
+    const data = await r.json().catch(() => null);
+    return { ok: r.ok && data?.ok, status: r.status, data };
+  }).catch(e => ({
+    ok: false,
+    status: 0,
+    data: { error: String(e) }
+  }));
+
+  if (!res.ok) {
+    if (msg) msg.textContent = "Error: " + (res.data?.error || "save_failed");
+    return false;
+  }
+
+  if (msg) msg.textContent = "Saved.";
+  return true;
 }
 
 function meshName(n) {
@@ -846,13 +1070,41 @@ function renderMeshNodes() {
       await openDmForMeshtastic(nodeNum);
     });
   });
+
+tbody.querySelectorAll("tr").forEach((row, idx) => {
+  row.addEventListener("click", (e) => {
+    if (e.target.closest("[data-dm]")) return;
+
+    const n = items[idx];
+    const loc = getMeshLatLon(n);
+    if (!loc || !GPS_MAP) return;
+
+    pauseAuto();
+    GPS_MAP.setView([loc.lat, loc.lon], Math.max(GPS_MAP.getZoom(), 11));
+  });
+});
+
 }
 
 async function refreshObservedGraph() {
-  const data = await fetch(API + "/graph_observed?limit=2000").then(r => r.json());
+  const data = await fetch(API + "/graph_observed?limit=2000").then(r => r.json()).catch(() => ({ edges: [] }));
+  const edges = data.edges || [];
+
   const tbody = document.querySelector("#edges_obs tbody");
   tbody.innerHTML = "";
-  for (const e of (data.edges || []).slice(0, 80)) {
+
+  if (!edges.length) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="5" class="muted" style="padding:10px;">
+          No observed peer edges yet. Live connectivity will appear here as beacon-based adjacency is recorded.
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  for (const e of edges.slice(0, 80)) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td class="mono link" data-node="${e.from}" title="${e.from}">${short(e.from)}</td>
@@ -863,6 +1115,7 @@ async function refreshObservedGraph() {
     `;
     tbody.appendChild(tr);
   }
+
   tbody.querySelectorAll("[data-node]").forEach(el => {
     el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
   });
@@ -923,13 +1176,19 @@ function renderMcnNodes() {
   tbody.innerHTML = "";
 
   for (const n of items) {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td class="mono link" data-node="${n.node_id}" title="${n.node_id}">${short(n.node_id)}</td>
-      <td><span class="pill ${esc((n.state || "UNKNOWN").toUpperCase())}">${esc(n.state || "unknown")}</span></td>
-      <td>${transportBadges(n.transports)}</td>
-      <td>${n.last_seen_ts ? tsToLocal(n.last_seen_ts) : "—"}</td>
-    `;
+    const friendly =
+      n.mesh_short_name ||
+      n.mesh_long_name ||
+      short(n.node_id);
+
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td class="mono link" data-node="${n.node_id}" title="${n.node_id}">${short(n.node_id)}</td>
+    <td>${esc(friendly)}</td>
+    <td><span class="pill ${esc((n.state || "UNKNOWN").toUpperCase())}">${esc(n.state || "unknown")}</span></td>
+    <td>${transportBadges(n.transports)}</td>
+    <td>${n.last_seen_ts ? tsToLocal(n.last_seen_ts) : "—"}</td>
+  `;
     tbody.appendChild(tr);
   }
 
@@ -943,6 +1202,28 @@ function renderSubjects() {
   const sort = document.getElementById("sort")?.value || "last";
 
   let items = SUBJECTS.slice();
+
+  // Fallback: synthesize subject rows from live MCN nodes if trust subjects are empty
+  if (!items.length && (MCN_NODES || []).length) {
+    items = MCN_NODES.map(n => ({
+      sub: n.node_id,
+      label: n.mesh_short_name || n.mesh_long_name || short(n.node_id),
+      zone: "—",
+      role: "—",
+      last_ts: n.last_seen_ts || 0,
+      tam_count: 0,
+      best_status:
+        n.state === "online" ? "TRUSTED" :
+        n.state === "degraded" ? "EXP" :
+        "UNKNOWN",
+      best_score:
+        n.state === "online" ? 50 :
+        n.state === "degraded" ? 25 :
+        0,
+      label_override: false,
+      _fallback: true,
+    }));
+  }
 
   // filter
   if (q) {
@@ -965,24 +1246,33 @@ function renderSubjects() {
   }
 
   const dash = v => (v === null || v === undefined || v === "" ? "—" : v);
-    
+
   const tbody = document.querySelector("#subjects tbody");
   tbody.innerHTML = "";
 
-  for (const it of items) {
-    const ovrMark = it.label_override ? `<span class="badge">local</span>` : "";
+  if (!items.length) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="9" class="muted" style="padding:10px;">
+          No identity / trust subjects yet.
+        </td>
+      </tr>
+    `;
+    return;
+  }
 
+  for (const it of items) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
-        <td class="mono link" data-node="${it.sub}">${short(it.sub)}</td>
-        <td>${it.label_override ? `<span class="badge">local</span>` : `<span class="muted">kam</span>`}</td>
-        <td>${esc(dash(it.label))}</td>
-        <td>${esc(dash(it.zone))}</td>
-        <td class="mono">${esc(dash(it.role))}</td>
-        <td>${tsToLocal(it.last_ts)}</td>
-        <td>${it.tam_count}</td>
-        <td><span class="pill ${it.best_status}">${it.best_status}</span></td>
-        <td>${it.best_score}</td>
+      <td class="mono link" data-node="${it.sub}">${short(it.sub)}</td>
+      <td>${it._fallback ? `<span class="muted">live</span>` : (it.label_override ? `<span class="badge">local</span>` : `<span class="muted">kam</span>`)}</td>
+      <td>${esc(dash(it.label))}</td>
+      <td>${esc(dash(it.zone))}</td>
+      <td class="mono">${esc(dash(it.role))}</td>
+      <td>${it.last_ts ? tsToLocal(it.last_ts) : "—"}</td>
+      <td>${it.tam_count ?? 0}</td>
+      <td><span class="pill ${it.best_status || "UNKNOWN"}">${it.best_status || "UNKNOWN"}</span></td>
+      <td>${it.best_score ?? 0}</td>
     `;
     tbody.appendChild(tr);
   }
@@ -993,10 +1283,24 @@ function renderSubjects() {
 }
 
 async function refreshGraph() {
-  const data = await fetch(API + "/graph?limit=2000").then(r => r.json());
+  const data = await fetch(API + "/graph?limit=2000").then(r => r.json()).catch(() => ({ edges: [] }));
+  const edges = data.edges || [];
+
   const tbody = document.querySelector("#edges tbody");
   tbody.innerHTML = "";
-  for (const e of data.edges.slice(0, 80)) {
+
+  if (!edges.length) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="4" class="muted" style="padding:10px;">
+          No trust graph edges yet. This section will populate as assertions and trust relationships are observed.
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  for (const e of edges.slice(0, 80)) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td class="mono link" data-node="${e.from}" title="${e.from}">${short(e.from)}</td>
@@ -1006,6 +1310,7 @@ async function refreshGraph() {
     `;
     tbody.appendChild(tr);
   }
+
   tbody.querySelectorAll("[data-node]").forEach(el => {
     el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
   });
@@ -1179,8 +1484,38 @@ async function sendRoomMsg() {
   await openRoom(ROOM_SELECTED);
 }
 
+async function saveNodeSettings(nodeIdHex) {
+  const msg = document.getElementById("nodeSaveMsg");
+  if (msg) msg.textContent = "Saving...";
+
+  const trustTier = document.getElementById("trustTier")?.value || "unknown";
+  const ownerType = document.getElementById("ownerType")?.value || "unknown";
+  const notes = document.getElementById("nodeNotes")?.value || "";
+  const pinBtn = document.getElementById("btnPin");
+  const pinned = pinBtn?.dataset?.pinned === "1";
+
+  const res = await fetch(API + "/mcn/node/" + nodeIdHex, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      pinned,
+      trust_tier: trustTier,
+      owner_type: ownerType,
+      notes,
+    }),
+  }).then(r => r.json()).catch(e => ({ ok:false, error:String(e) }));
+
+  if (!res.ok) {
+    if (msg) msg.textContent = "Error: " + (res.error || "save_failed");
+    return false;
+  }
+
+  if (msg) msg.textContent = "Saved.";
+  return true;
+}
+
 async function openNode(idHex, opts = {}) {
-  idHex = normHex(idHex);
+  idHex = normalizeNodeRef(idHex);
   SELECTED_NODE = idHex;
   setHashNode(idHex);
 
@@ -1404,6 +1739,42 @@ const miniMesh = `
     <div class="muted" style="margin:8px 0 4px 0;">Topology</div>
     <div style="margin:6px 0 10px 0;">${topoBadges}</div>
 
+    <div class="sep"></div>
+<h2 style="font-size:14px;margin:0 0 6px 0;">Node actions</h2>
+
+<div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+  <button id="btnPin" class="btn" data-pinned="${mnode?.pinned ? "1" : "0"}">
+    ${mnode?.pinned ? "Unpin" : "Pin"}
+  </button>
+
+  <select id="trustTier" class="btn">
+    <option value="unknown" ${(mnode?.trust_tier || "unknown") === "unknown" ? "selected" : ""}>trust: unknown</option>
+    <option value="seen" ${(mnode?.trust_tier || "") === "seen" ? "selected" : ""}>trust: seen</option>
+    <option value="verified" ${(mnode?.trust_tier || "") === "verified" ? "selected" : ""}>trust: verified</option>
+    <option value="council" ${(mnode?.trust_tier || "") === "council" ? "selected" : ""}>trust: council</option>
+    <option value="system" ${(mnode?.trust_tier || "") === "system" ? "selected" : ""}>trust: system</option>
+  </select>
+
+  <select id="ownerType" class="btn">
+    <option value="unknown" ${(mnode?.owner_type || "unknown") === "unknown" ? "selected" : ""}>owner: unknown</option>
+    <option value="operator" ${(mnode?.owner_type || "") === "operator" ? "selected" : ""}>owner: operator</option>
+    <option value="org" ${(mnode?.owner_type || "") === "org" ? "selected" : ""}>owner: org</option>
+    <option value="third_party" ${(mnode?.owner_type || "") === "third_party" ? "selected" : ""}>owner: third_party</option>
+  </select>
+</div>
+
+<div style="margin-bottom:8px;">
+  <div class="muted" style="margin-bottom:4px;">Notes</div>
+  <textarea id="nodeNotes"
+            style="width:100%; min-height:72px; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;"
+            placeholder="Operator notes for this node...">${esc(mnode?.notes || "")}</textarea>
+</div>
+
+<div style="display:flex; gap:8px; align-items:center; margin-bottom:10px;">
+  <button id="btnSaveNode" class="btn">Save node</button>
+  <div id="nodeSaveMsg" class="muted"></div>
+</div>
+
     <div class="muted" style="margin:10px 0 4px 0;">Recent MCN events</div>
     <div>${evtRows}</div>
 
@@ -1465,6 +1836,33 @@ const miniMesh = `
   ${kam && kam.meta_json ? `<h2 style="font-size:14px;margin:10px 0 6px 0;">KAM meta (raw)</h2><pre>${esc(kam.meta_json)}</pre>` : ""}
 `;
 
+const pinBtn = body.querySelector("#btnPin");
+const saveBtn = body.querySelector("#btnSaveNode");
+
+if (pinBtn) {
+  pinBtn.addEventListener("click", () => {
+    const next = pinBtn.dataset.pinned === "1" ? "0" : "1";
+    pinBtn.dataset.pinned = next;
+    pinBtn.textContent = next === "1" ? "Unpin" : "Pin";
+    console.log("[pin toggled]", next);
+  });
+}
+
+if (saveBtn) {
+  saveBtn.addEventListener("click", async () => {
+    pauseAuto();
+    console.log("[save clicked]", idHex);
+
+    const ok = await saveNodeSettings(idHex);
+    console.log("[save result]", ok);
+
+    if (ok) {
+      await refreshMcnNodes();
+      await openNode(idHex, { silent: true });
+    }
+  });
+}
+
 const btn = document.getElementById("copyNode");
 if (btn) {
   btn.addEventListener("click", async () => {
@@ -1521,6 +1919,15 @@ body.querySelector("#lfSave")?.addEventListener("click", async () => {
   const zone  = body.querySelector("#lfZone").value.trim();
   const roleRaw = body.querySelector("#lfRole").value.trim();
   const role = roleRaw === "" ? null : Number(roleRaw);
+
+body.querySelector("#btnSaveNode")?.addEventListener("click", async () => {
+  pauseAuto();
+  const ok = await saveNodeSettings(idHex);
+  if (ok) {
+    await refreshMcnNodes();
+    await openNode(idHex, { silent: true });
+  }
+});
 
   msg.textContent = "Saving...";
   const res = await fetch(API + "/label/" + idHex, {

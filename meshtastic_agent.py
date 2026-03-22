@@ -17,7 +17,7 @@ CHANNEL = int(os.environ.get("MCN_MESH_CHAN", "0"))
 PORT = os.environ.get("MCN_MESH_PORT", "").strip()
 
 POLL_RECONNECT_SEC = float(os.environ.get("MCN_RECONNECT_SEC", "2.5"))
-HTTP_TIMEOUT = float(os.environ.get("MCN_HTTP_TIMEOUT", "3.0"))
+HTTP_TIMEOUT = float(os.environ.get("MCN_HTTP_TIMEOUT", "10.0"))
 
 import hashlib
 

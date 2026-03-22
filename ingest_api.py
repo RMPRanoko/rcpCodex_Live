@@ -10,6 +10,7 @@ from pydantic import BaseModel
 import cbor2
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import Body
 
 from replay_guard import ReplayGuard
 from kam_v1 import KAM, verify_kam
@@ -1211,7 +1212,7 @@ def mcn_nodes(limit: int = 200):
     items = []
     for node_id, last_seen_ts, last_state, trust_tier, owner_type, pinned, updated_ts in rows:
         trows = keyring_store.db.execute("""
-          SELECT transport, status, quality, latency_ms, hop_count, source, last_seen_ts
+          SELECT transport, status, quality, latency_ms, hop_count, source, last_seen_ts, meta_json
           FROM mcn_transport_last
           WHERE node_id=?
           ORDER BY transport ASC
@@ -1225,7 +1226,38 @@ def mcn_nodes(limit: int = 200):
           "hop_count": r[4],
           "source": r[5],
           "last_seen_ts": r[6],
+          "meta_json": r[7] or "{}",
         } for r in trows]
+
+        mesh_node_id = None
+        mesh_node_num = None
+        mesh_short_name = None
+        mesh_long_name = None
+
+        for t in transports:
+            if (t.get("transport") or "").lower() != "meshtastic":
+                continue
+
+            try:
+                meta = json.loads(t.get("meta_json") or "{}")
+            except Exception:
+                meta = {}
+
+            mesh_node_id = meta.get("node_id") or mesh_node_id
+            mesh_node_num = meta.get("node_num") or mesh_node_num
+            mesh_short_name = (
+                meta.get("shortName")
+                or meta.get("short_name")
+                or meta.get("short")
+                or mesh_short_name
+            )
+            mesh_long_name = (
+                meta.get("longName")
+                or meta.get("long_name")
+                or meta.get("name")
+                or mesh_long_name
+            )
+            break
 
         items.append({
             "node_id": node_id.hex(),
@@ -1235,10 +1267,49 @@ def mcn_nodes(limit: int = 200):
             "owner_type": owner_type,
             "pinned": int(pinned),
             "updated_ts": int(updated_ts),
+            "mesh_node_id": mesh_node_id,
+            "mesh_node_num": int(mesh_node_num) if mesh_node_num is not None else None,
+            "mesh_short_name": mesh_short_name,
+            "mesh_long_name": mesh_long_name,
             "transports": transports,
         })
 
     return {"ok": True, "now": nowi, "items": items}
+    
+@app.patch("/mcn/node/{node_hex}")
+def mcn_update_node(node_hex: str, body: dict = Body(...)):
+    try:
+        node_id = bytes.fromhex(node_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_node_id"}, status_code=400)
+
+    row = keyring_store.db.execute(
+        "SELECT 1 FROM mcn_node WHERE node_id = ?",
+        (node_id,)
+    ).fetchone()
+
+    if not row:
+        return JSONResponse({"ok": False, "error": "node_not_found"}, status_code=404)
+
+    pinned = 1 if bool(body.get("pinned", False)) else 0
+    trust_tier = str(body.get("trust_tier") or "unknown")
+    owner_type = str(body.get("owner_type") or "unknown")
+    notes = str(body.get("notes") or "")
+    nowi = int(time.time())
+
+    keyring_store.db.execute("""
+        UPDATE mcn_node
+        SET pinned = ?,
+            trust_tier = ?,
+            owner_type = ?,
+            notes = ?,
+            updated_ts = ?
+        WHERE node_id = ?
+    """, (pinned, trust_tier, owner_type, notes, nowi, node_id))
+
+    keyring_store.db.commit()
+
+    return {"ok": True}
 
 @app.get("/observed/stats")
 def observed_stats(limit: int = 5000):
