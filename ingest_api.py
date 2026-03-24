@@ -139,14 +139,209 @@ def make_msg_id(fabric: str, src: str | None, ts: int, body: str) -> str:
     h.update((body or "").encode())
     return f"{fabric}:{h.hexdigest()[:24]}"
 
-@app.get("/health")
-def health():
-    return {
-        "ok": True,
-        "time": int(time.time()),
-        "kam_count": keyring_store.count(),
+def get_radio_health_snapshot(db):
+    now = _now()
+
+    mesh_row = db.execute("""
+      SELECT node_num, node_id, short_name, long_name, last_heard_ts, snr, rssi, updated_ts
+      FROM mcn_mesh_node
+      WHERE lower(fabric)='meshtastic'
+      ORDER BY COALESCE(last_heard_ts, 0) DESC, updated_ts DESC
+      LIMIT 1
+    """).fetchone()
+
+    transport_row = db.execute("""
+      SELECT transport, status, source, last_seen_ts, meta_json
+      FROM mcn_transport_last
+      WHERE lower(transport)='meshtastic'
+      ORDER BY COALESCE(last_seen_ts, 0) DESC
+      LIMIT 1
+    """).fetchone()
+
+    radio = {
+        "usb_connected": None,
+        "battery_percent": None,
+        "tx_count": None,
+        "rx_count": None,
+        "chutil": None,
+        "air_utilization": None,
+        "rssi": None,
+        "snr": None,
+        "last_packet_ts": None,
     }
 
+    network = {
+        "online": None,
+        "status": None,
+    }
+
+    def as_int(v):
+        try:
+            return int(float(v))
+        except Exception:
+            return None
+
+    def as_float(v):
+        try:
+            return float(v)
+        except Exception:
+            return None
+
+    def set_if_valid(dst: dict, key: str, value, *, kind: str):
+        if value is None:
+            return
+
+        if kind == "battery":
+            iv = as_int(value)
+            if iv is not None and 1 <= iv <= 101:
+                dst[key] = iv
+            return
+
+        if kind == "count":
+            iv = as_int(value)
+            if iv is not None and iv >= 0:
+                dst[key] = iv
+            return
+
+        if kind == "util":
+            fv = as_float(value)
+            if fv is not None and fv > 0:
+                dst[key] = fv
+            return
+
+        if kind == "rssi":
+            fv = as_float(value)
+            # Real RSSI is typically negative. Ignore 0.
+            if fv is not None and fv < 0:
+                dst[key] = fv
+            return
+
+        if kind == "snr":
+            fv = as_float(value)
+            # SNR can be negative or positive, but ignore exact 0 as likely placeholder.
+            if fv is not None and abs(fv) > 0.01:
+                dst[key] = fv
+            return
+
+        if kind == "ts":
+            iv = as_int(value)
+            if iv is not None and iv > 0:
+                dst[key] = iv
+            return
+
+    transport_meta = {}
+    transport_status = None
+
+    if transport_row:
+        transport, status, source, last_seen_ts, meta_json = transport_row
+        transport_status = (status or "").strip().lower()
+
+        try:
+            transport_meta = json.loads(meta_json or "{}")
+        except Exception:
+            transport_meta = {}
+
+        set_if_valid(radio, "battery_percent",
+                     transport_meta.get("batteryLevel")
+                     or transport_meta.get("battery_percent")
+                     or transport_meta.get("battery")
+                     or transport_meta.get("batt"),
+                     kind="battery")
+
+        set_if_valid(radio, "tx_count",
+                     transport_meta.get("tx_count")
+                     or transport_meta.get("tx"),
+                     kind="count")
+
+        set_if_valid(radio, "rx_count",
+                     transport_meta.get("rx_count")
+                     or transport_meta.get("rx"),
+                     kind="count")
+
+        set_if_valid(radio, "chutil",
+                     transport_meta.get("channelUtilization")
+                     or transport_meta.get("channel_utilization")
+                     or transport_meta.get("chutil"),
+                     kind="util")
+
+        set_if_valid(radio, "air_utilization",
+                     transport_meta.get("airUtilTx")
+                     or transport_meta.get("air_utilization")
+                     or transport_meta.get("airtime_utilization"),
+                     kind="util")
+
+        set_if_valid(radio, "rssi",
+                     transport_meta.get("rssi")
+                     or transport_meta.get("last_rssi"),
+                     kind="rssi")
+
+        set_if_valid(radio, "snr",
+                     transport_meta.get("snr")
+                     or transport_meta.get("last_snr"),
+                     kind="snr")
+
+        set_if_valid(radio, "last_packet_ts", last_seen_ts, kind="ts")
+
+    if mesh_row:
+        (
+            node_num,
+            node_id,
+            short_name,
+            long_name,
+            last_heard_ts,
+            snr,
+            rssi,
+            updated_ts,
+        ) = mesh_row
+
+        set_if_valid(radio, "last_packet_ts", last_heard_ts, kind="ts")
+
+        # Prefer real mesh values when valid
+        set_if_valid(radio, "rssi", rssi, kind="rssi")
+        set_if_valid(radio, "snr", snr, kind="snr")
+
+    pkt = radio["last_packet_ts"]
+    age = None if pkt is None else max(0, now - int(pkt))
+
+    upish = {"up", "online", "connected", "ok", "active", "ready"}
+
+    # Important: this is "recently connected to live telemetry", not guaranteed physical USB state.
+    if transport_status in upish:
+        radio["usb_connected"] = True
+        network["online"] = True
+        network["status"] = "Online"
+    elif age is not None:
+        if age <= 300:
+            radio["usb_connected"] = True
+            network["online"] = True
+            network["status"] = "Telemetry fresh"
+        elif age <= 1800:
+            radio["usb_connected"] = True
+            network["online"] = True
+            network["status"] = "Telemetry warm"
+        else:
+            radio["usb_connected"] = False
+            network["online"] = False
+            network["status"] = "Telemetry stale"
+    else:
+        radio["usb_connected"] = None
+        network["online"] = None
+        network["status"] = transport_status.title() if transport_status else "No telemetry"
+    print("health radio:", radio, "network:", network)
+    return {"radio": radio, "network": network}
+
+@app.get("/health")
+def health():
+    now = _now()
+    snap = get_radio_health_snapshot(keyring_store.db)
+
+    return {
+        "ok": True,
+        "time": now,
+        "kam_count": keyring_store.count(),
+        "radio": snap["radio"],
+        "network": snap["network"],
+    }
 
 from fastapi.responses import StreamingResponse
 import json

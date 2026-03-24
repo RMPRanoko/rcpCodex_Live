@@ -66,9 +66,55 @@ UI_HTML = r"""<!doctype html>
 </head>
 <body>
   <h1 style="margin:0 0 12px 0;">MCN Control Center</h1>
-  <div class="muted" id="status">Loading…</div>
+<div class="muted" id="status">Loading…</div>
 
-  <div class="layout" style="margin-top:12px;">
+<div id="deviceHealthCard" class="card" style="margin-top:12px; padding:14px 16px;">
+  <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
+    <div>
+      <div style="font-size:14px; font-weight:600;">USB / Radio Health</div>
+      <div class="muted" style="font-size:12px;">Local device, transport, and radio telemetry</div>
+    </div>
+    <div class="muted" id="deviceHealthUpdated" style="font-size:12px;">Waiting for data…</div>
+  </div>
+
+  <div id="deviceHealthGrid" style="display:grid; grid-template-columns:repeat(4, minmax(140px, 1fr)); gap:10px;">
+    <div class="card" style="padding:10px;">
+      <div class="muted" style="font-size:11px;">Radio Link</div>
+      <div id="dh_usb" style="margin-top:4px; font-weight:600;">—</div>
+    </div>
+    <div class="card" style="padding:10px;">
+      <div class="muted" style="font-size:11px;">Battery</div>
+      <div id="dh_battery" style="margin-top:4px; font-weight:600;">—</div>
+    </div>
+    <div class="card" style="padding:10px;">
+      <div class="muted" style="font-size:11px;">TX / RX</div>
+      <div id="dh_txrx" style="margin-top:4px; font-weight:600;">—</div>
+    </div>
+    <div class="card" style="padding:10px;">
+      <div class="muted" style="font-size:11px;">Network</div>
+      <div id="dh_network" style="margin-top:4px; font-weight:600;">—</div>
+    </div>
+
+    <div class="card" style="padding:10px;">
+      <div class="muted" style="font-size:11px;">Channel Utilization</div>
+      <div id="dh_chutil" style="margin-top:4px; font-weight:600;">—</div>
+    </div>
+    <div class="card" style="padding:10px;">
+      <div class="muted" style="font-size:11px;">Air Utilization</div>
+      <div id="dh_airutil" style="margin-top:4px; font-weight:600;">—</div>
+    </div>
+    <div class="card" style="padding:10px;">
+      <div class="muted" style="font-size:11px;">Signal</div>
+      <div id="dh_signal" style="margin-top:4px; font-weight:600;">—</div>
+    </div>
+    <div class="card" style="padding:10px;">
+      <div class="muted" style="font-size:11px;">Last Packet</div>
+      <div id="dh_lastpkt" style="margin-top:4px; font-weight:600;">—</div>
+    </div>
+  </div>
+</div>
+
+<div class="layout" style="margin-top:12px;">
     <div class="row">
       <div class="card">
         <h2>Subjects</h2>
@@ -82,23 +128,35 @@ UI_HTML = r"""<!doctype html>
               <option value="tams">Sort: tam count</option>
         </select>
         </div>
-        <table id="subjects">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Src</th>
-              <th>Label</th>
-              <th>Zone</th>
-              <th>Role</th>
-              <th>Last</th>
-              <th>TAMs</th>
-              <th>Status</th>
-              <th>Score</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-        <div class="sep"></div>
+        <div style="max-height: 420px; overflow:auto; border:1px solid #eee; border-radius:12px;">
+  <table id="subjects">
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Src</th>
+        <th>Label</th>
+        <th>Zone</th>
+        <th>Role</th>
+        <th>Last</th>
+        <th>TAMs</th>
+        <th>Status</th>
+        <th>Score</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<div id="subjectsPager" style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:8px;">
+  <div class="muted" id="subjectsCount">0 items</div>
+  <div style="display:flex; align-items:center; gap:8px;">
+    <button id="subjectsPrevBtn" type="button">Prev</button>
+    <div class="muted" id="subjectsPageLabel">Page 1</div>
+    <button id="subjectsNextBtn" type="button">Next</button>
+  </div>
+</div>
+
+<div class="sep"></div>
 
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <h2 style="font-size:14px;margin:0;">MCN Nodes</h2>
@@ -106,9 +164,16 @@ UI_HTML = r"""<!doctype html>
         </div>
 
         <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-          <input id="q_mcn" placeholder="Search MCN (id)…"
-                 style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-        </div>
+  <input id="q_mcn" placeholder="Search MCN (id or name)…"
+         style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+</div>
+
+<div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin: 0 0 10px 0; font-size:12px;">
+  <label><input type="checkbox" id="mcn_filter_pinned"> pinned</label>
+  <label><input type="checkbox" id="mcn_filter_trusted"> trusted</label>
+  <label><input type="checkbox" id="mcn_filter_gateway"> gateway</label>
+  <label><input type="checkbox" id="mcn_filter_stale"> stale</label>
+</div>
 
         <div style="max-height: 260px; overflow:auto; border:1px solid #eee; border-radius:12px;">
           <table id="mcn_nodes">
@@ -282,6 +347,9 @@ let MESH_NOW = Math.floor(Date.now()/1000);
 let GPS_MAP = null;
 let GPS_LAYER = null;
 let GPS_FIRST_FIT = true;
+let SUBJECTS_PAGE = 1;
+
+const SUBJECTS_PAGE_SIZE = 15;
 
 function short(hex) {
   if (!hex) return "";
@@ -305,6 +373,27 @@ function normHex(s) {
 
 function pauseAuto(ms = 8000) {
   PAUSE_AUTO_UNTIL = Date.now() + ms;
+}
+
+function setText(id, value) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = (value === null || value === undefined || value === "") ? "—" : String(value);
+}
+
+function fmtPct(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  return `${n}%`;
+}
+
+function fmtDbPair(rssi, snr) {
+  const rr = Number(rssi);
+  const ss = Number(snr);
+  const parts = [];
+  if (Number.isFinite(rr)) parts.push(`RSSI ${rr}`);
+  if (Number.isFinite(ss)) parts.push(`SNR ${ss}`);
+  return parts.length ? parts.join(" • ") : "—";
 }
 
 function tsToLocal(sec) {
@@ -803,12 +892,92 @@ function getHashNode() {
 function clearHash() {
   history.replaceState(null, "", "#");
 }
+
+function renderDeviceHealth(health) {
+  const radio =
+    health?.radio ||
+    health?.usb_radio ||
+    health?.meshtastic ||
+    {};
+
+  const net =
+    health?.network ||
+    health?.wan ||
+    {};
+
+  const tx = Number(radio?.tx_count ?? radio?.tx ?? NaN);
+  const rx = Number(radio?.rx_count ?? radio?.rx ?? NaN);
+
+  const lastPacketTs =
+    Number(radio?.last_packet_ts ?? radio?.last_rx_ts ?? radio?.last_seen_ts ?? NaN);
+
+  setText(
+    "dh_usb",
+    radio?.usb_connected === true ? "Connected" :
+    radio?.usb_connected === false ? "Disconnected" :
+    radio?.serial_connected === true ? "Connected" :
+    radio?.serial_connected === false ? "Disconnected" :
+    "—"
+  );
+
+  setText(
+    "dh_battery",
+    Number.isFinite(Number(radio?.battery_percent))
+      ? `${Number(radio.battery_percent)}%`
+      : (radio?.battery_text || "—")
+  );
+
+  setText(
+    "dh_txrx",
+    (Number.isFinite(tx) || Number.isFinite(rx))
+      ? `${Number.isFinite(tx) ? tx : 0} / ${Number.isFinite(rx) ? rx : 0}`
+      : "—"
+  );
+
+  setText(
+    "dh_network",
+    net?.online === true ? "Online" :
+    net?.online === false ? "Offline" :
+    net?.reachable === true ? "Reachable" :
+    net?.reachable === false ? "Unreachable" :
+    net?.status || "—"
+  );
+
+  setText(
+    "dh_chutil",
+    fmtPct(radio?.channel_utilization ?? radio?.channel_util ?? radio?.chutil)
+  );
+
+  setText(
+    "dh_airutil",
+    fmtPct(radio?.air_utilization ?? radio?.airtime_utilization ?? radio?.air_util)
+  );
+
+  setText(
+    "dh_signal",
+    fmtDbPair(radio?.rssi, radio?.snr)
+  );
+
+  setText(
+    "dh_lastpkt",
+    Number.isFinite(lastPacketTs) ? ago(lastPacketTs, Math.floor(Date.now() / 1000)) : "—"
+  );
+
+  setText(
+    "deviceHealthUpdated",
+    `Updated ${new Date().toLocaleTimeString()}`
+  );
+}
+
 async function loadAll() {
   wireDrawerAutoPause();
+
   const health = await fetch(API + "/health").then(r => r.json());
   document.getElementById("status").textContent =
     `OK • kam_count=${health.kam_count} • server_time=${tsToLocal(health.time)}`;
 
+  renderDeviceHealth(health);
+  
   await refreshSubjects();
   await refreshGraph();
   await refreshMcnNodes();
@@ -816,6 +985,7 @@ async function loadAll() {
   await refreshObservedGraph();
   await refreshRooms();
   await refreshObservedStats();
+
   const pinned = getHashNode();
   if (pinned) openNode(pinned);
 
@@ -826,6 +996,8 @@ function startAutoRefresh() {
   if (AUTO_TICK) return;
   AUTO_TICK = setInterval(async () => {
     try {
+      const health = await fetch(API + "/health").then(r => r.json()).catch(() => null);
+      if (health) renderDeviceHealth(health);
       await fetch(API + "/admin/sweep_offline?ttl_sec=300&degrade_sec=60", { method:"POST" }).catch(()=>{});
       await refreshObservedStats();
       await refreshSubjects();
@@ -856,6 +1028,27 @@ async function refreshSubjects() {
 }
 
 let MCN_NODES = [];
+
+function isPinnedNode(n) {
+  return !!(
+    n?.pinned ||
+    n?.mcn?.pinned ||
+    n?.meta_json?.pinned
+  );
+}
+
+function isPinnedSubject(it) {
+  const sub = normHex(it?.sub || "");
+  if (!sub) return false;
+
+  const match = (MCN_NODES || []).find(n => normHex(n.node_id) === sub);
+  return isPinnedNode(match);
+}
+
+function comparePinnedThenLast(aPinned, aLast, bPinned, bLast) {
+  if (aPinned !== bPinned) return bPinned - aPinned; // pinned first
+  return Number(bLast || 0) - Number(aLast || 0);   // newest next
+}
 
 function transportBadges(transports) {
   const list = transports || [];
@@ -963,6 +1156,40 @@ async function refreshMeshNodes() {
   renderMeshNodes();
   renderGpsMap();
   renderMcnNodes();
+}
+
+function isTrustedNode(n) {
+  const tier =
+    String(
+      n?.trust_tier ??
+      n?.mcn?.trust_tier ??
+      n?.meta_json?.trust_tier ??
+      ""
+    ).toLowerCase();
+
+  return tier === "trusted" || tier === "high" || tier === "operator";
+}
+
+function isGatewayNode(n) {
+  const owner =
+    String(
+      n?.owner_type ??
+      n?.mcn?.owner_type ??
+      n?.meta_json?.owner_type ??
+      ""
+    ).toLowerCase();
+
+  const transports = Array.isArray(n?.transports) ? n.transports.join(" ").toLowerCase() : "";
+
+  return owner.includes("gateway") || transports.includes("gateway");
+}
+
+function isStaleNode(n) {
+  const ts = Number(n?.last_seen_ts || 0);
+  if (!ts) return true;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  return (nowSec - ts) > 1800; // 30 minutes
 }
 
 async function saveNodeSettings(nodeIdHex) {
@@ -1168,9 +1395,46 @@ async function openDmForMeshtastic(nodeNumStr) {
 
 function renderMcnNodes() {
   const q = (document.getElementById("q_mcn")?.value || "").trim().toLowerCase();
+  const onlyPinned = !!document.getElementById("mcn_filter_pinned")?.checked;
+  const onlyTrusted = !!document.getElementById("mcn_filter_trusted")?.checked;
+  const onlyGateway = !!document.getElementById("mcn_filter_gateway")?.checked;
+  const onlyStale = !!document.getElementById("mcn_filter_stale")?.checked;
+
   let items = MCN_NODES.slice();
 
-  if (q) items = items.filter(n => (n.node_id || "").toLowerCase().includes(q));
+  if (q) {
+    items = items.filter(n => {
+      const id = (n.node_id || "").toLowerCase();
+      const shortName = (n.mesh_short_name || "").toLowerCase();
+      const longName = (n.mesh_long_name || "").toLowerCase();
+      return id.includes(q) || shortName.includes(q) || longName.includes(q);
+    });
+  }
+
+  if (onlyPinned) {
+    items = items.filter(n => isPinnedNode(n));
+  }
+
+  if (onlyTrusted) {
+    items = items.filter(n => isTrustedNode(n));
+  }
+
+  if (onlyGateway) {
+    items = items.filter(n => isGatewayNode(n));
+  }
+
+  if (onlyStale) {
+    items = items.filter(n => isStaleNode(n));
+  }
+
+  items.sort((a, b) =>
+    comparePinnedThenLast(
+      isPinnedNode(a) ? 1 : 0,
+      a.last_seen_ts,
+      isPinnedNode(b) ? 1 : 0,
+      b.last_seen_ts
+    )
+  );
 
   const tbody = document.querySelector("#mcn_nodes tbody");
   tbody.innerHTML = "";
@@ -1238,19 +1502,51 @@ function renderSubjects() {
 
   // sort
   if (sort === "score") {
-    items.sort((a,b) => (Number(b.best_score||0) - Number(a.best_score||0)) || (Number(b.last_ts||0) - Number(a.last_ts||0)));
+    items.sort((a, b) => {
+      const ap = isPinnedSubject(a) ? 1 : 0;
+      const bp = isPinnedSubject(b) ? 1 : 0;
+      return (
+        comparePinnedThenLast(ap, a.last_ts, bp, b.last_ts) ||
+        (Number(b.best_score || 0) - Number(a.best_score || 0)) ||
+        (Number(b.last_ts || 0) - Number(a.last_ts || 0))
+      );
+    });
   } else if (sort === "tams") {
-    items.sort((a,b) => (Number(b.tam_count||0) - Number(a.tam_count||0)) || (Number(b.last_ts||0) - Number(a.last_ts||0)));
+    items.sort((a, b) => {
+      const ap = isPinnedSubject(a) ? 1 : 0;
+      const bp = isPinnedSubject(b) ? 1 : 0;
+      return (
+        comparePinnedThenLast(ap, a.last_ts, bp, b.last_ts) ||
+        (Number(b.tam_count || 0) - Number(a.tam_count || 0)) ||
+        (Number(b.last_ts || 0) - Number(a.last_ts || 0))
+      );
+    });
   } else {
-    items.sort((a,b) => Number(b.last_ts||0) - Number(a.last_ts||0));
+    items.sort((a, b) => {
+      const ap = isPinnedSubject(a) ? 1 : 0;
+      const bp = isPinnedSubject(b) ? 1 : 0;
+      return comparePinnedThenLast(ap, a.last_ts, bp, b.last_ts);
+    });
   }
 
-  const dash = v => (v === null || v === undefined || v === "" ? "—" : v);
+    const dash = v => (v === null || v === undefined || v === "" ? "—" : v);
 
   const tbody = document.querySelector("#subjects tbody");
+  const countEl = document.getElementById("subjectsCount");
+  const pageLabelEl = document.getElementById("subjectsPageLabel");
+  const prevBtn = document.getElementById("subjectsPrevBtn");
+  const nextBtn = document.getElementById("subjectsNextBtn");
+
   tbody.innerHTML = "";
 
   if (!items.length) {
+    SUBJECTS_PAGE = 1;
+
+    if (countEl) countEl.textContent = "0 items";
+    if (pageLabelEl) pageLabelEl.textContent = "Page 1";
+    if (prevBtn) prevBtn.disabled = true;
+    if (nextBtn) nextBtn.disabled = true;
+
     tbody.innerHTML = `
       <tr>
         <td colspan="9" class="muted" style="padding:10px;">
@@ -1261,7 +1557,26 @@ function renderSubjects() {
     return;
   }
 
-  for (const it of items) {
+  const totalItems = items.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / SUBJECTS_PAGE_SIZE));
+
+  if (SUBJECTS_PAGE > totalPages) SUBJECTS_PAGE = totalPages;
+  if (SUBJECTS_PAGE < 1) SUBJECTS_PAGE = 1;
+
+  const startIdx = (SUBJECTS_PAGE - 1) * SUBJECTS_PAGE_SIZE;
+  const pageItems = items.slice(startIdx, startIdx + SUBJECTS_PAGE_SIZE);
+
+  if (countEl) {
+    const shownStart = startIdx + 1;
+    const shownEnd = Math.min(startIdx + SUBJECTS_PAGE_SIZE, totalItems);
+    countEl.textContent = `${shownStart}-${shownEnd} of ${totalItems}`;
+  }
+
+  if (pageLabelEl) pageLabelEl.textContent = `Page ${SUBJECTS_PAGE} / ${totalPages}`;
+  if (prevBtn) prevBtn.disabled = SUBJECTS_PAGE <= 1;
+  if (nextBtn) nextBtn.disabled = SUBJECTS_PAGE >= totalPages;
+
+  for (const it of pageItems) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td class="mono link" data-node="${it.sub}">${short(it.sub)}</td>
@@ -2043,11 +2358,29 @@ document.getElementById("btnRoomCreate")?.addEventListener("click", async () => 
   renderRooms();
 });
 document.addEventListener("input", (e) => {
-  if (e.target && (e.target.id === "q")) renderSubjects();
-  if (e.target && e.target.id === "q_mcn") renderMcnNodes();
+  if (e.target && e.target.id === "q") {
+    SUBJECTS_PAGE = 1;
+    renderSubjects();
+  }
+
+  if (
+    e.target &&
+    (
+      e.target.id === "q_mcn" ||
+      e.target.id === "mcn_filter_pinned" ||
+      e.target.id === "mcn_filter_trusted" ||
+      e.target.id === "mcn_filter_gateway" ||
+      e.target.id === "mcn_filter_stale"
+    )
+  ) {
+    renderMcnNodes();
+  }
 });
 document.addEventListener("change", (e) => {
-  if (e.target && (e.target.id === "sort")) renderSubjects();
+  if (e.target && e.target.id === "sort") {
+    SUBJECTS_PAGE = 1;
+    renderSubjects();
+  }
 });
 document.addEventListener("input", (e) => {
   if (e.target && e.target.id === "q_mesh") renderMeshNodes();
@@ -2070,6 +2403,17 @@ document.getElementById("mesh_refresh")?.addEventListener("click", async () => {
 });
 document.addEventListener("change", (e) => {
   if (e.target && e.target.id === "sort_mesh") renderMeshNodes();
+});
+document.getElementById("subjectsPrevBtn")?.addEventListener("click", () => {
+  if (SUBJECTS_PAGE > 1) {
+    SUBJECTS_PAGE--;
+    renderSubjects();
+  }
+});
+
+document.getElementById("subjectsNextBtn")?.addEventListener("click", () => {
+  SUBJECTS_PAGE++;
+  renderSubjects();
 });
 function wireDrawerAutoPause() {
   const drawer = document.getElementById("drawer");
