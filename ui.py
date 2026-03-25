@@ -465,26 +465,34 @@ function getMeshLatLon(n) {
   return { lat, lon };
 }
 
-function gpsFreshness(lastHeardTs, nowSec) {
-  if (!lastHeardTs) return "stale";
-  const age = Math.max(0, nowSec - Number(lastHeardTs || 0));
+function gpsFreshness(ts, nowSec) {
+  if (!ts) return "stale";
+  const age = Math.max(0, nowSec - Number(ts || 0));
   if (age <= 60 * 15) return "active";
   if (age <= 60 * 90) return "warm";
   return "stale";
 }
 
+function gpsFreshnessTs(n) {
+  return Math.max(
+    Number(n?.last_heard_ts || 0),
+    Number(n?.updated_ts || 0)
+  );
+}
+
 function gpsColorForNode(n, nowSec) {
-  const freshness = gpsFreshness(n.last_heard_ts || n.updated_ts, nowSec);
+  const freshness = gpsFreshness(gpsFreshnessTs(n), nowSec);
   if (freshness === "active") return "#22c55e";
   if (freshness === "warm") return "#f59e0b";
   return "#9ca3af";
 }
 
 function gpsPopupHtml(n, nowSec) {
-  const when = n.last_heard_ts ? tsToLocal(n.last_heard_ts) : "—";
+  const freshTs = gpsFreshnessTs(n);
+  const when = freshTs ? tsToLocal(freshTs) : "—";
+  const freshness = gpsFreshness(freshTs, nowSec);
   const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
   const loc = getMeshLatLon(n);
-  const freshness = gpsFreshness(n.last_heard_ts || n.updated_ts, nowSec);
 
   return `
     <div style="min-width:220px;">
@@ -527,6 +535,8 @@ function initGpsMap() {
   }).addTo(GPS_MAP);
 
   GPS_LAYER = L.layerGroup().addTo(GPS_MAP);
+  GPS_MAP.on("movestart", () => pauseAuto(10000));
+  GPS_MAP.on("zoomstart", () => pauseAuto(10000));
 }
 
 function renderGpsMap() {
@@ -587,13 +597,13 @@ function renderGpsMap() {
   }
 
   if (GPS_FIRST_FIT) {
-    if (bounds.length === 1) {
-      GPS_MAP.setView(bounds[0], 11);
-    } else if (bounds.length > 1) {
-      GPS_MAP.fitBounds(bounds, { padding: [24, 24] });
-    }
-    GPS_FIRST_FIT = false;
+  if (bounds.length === 1) {
+    GPS_MAP.setView(bounds[0], 11);
+  } else if (bounds.length > 1) {
+    GPS_MAP.fitBounds(bounds, { padding: [24, 24] });
   }
+  GPS_FIRST_FIT = false;
+}
 }
 
 function renderMeshMap(centerIdHex, nodeData, graphData) {
@@ -1146,11 +1156,10 @@ async function refreshMeshNodes() {
   const params = new URLSearchParams();
   params.set("fabric", MESH_FABRIC);
   params.set("limit", "200");
-  if (MESH_HIDE_STALE) params.set("max_age_sec", String(MESH_MAX_AGE_SEC));
 
   const data = await fetch(API + "/mesh/nodes?" + params.toString()).then(r => r.json());
   MESH_NODES = data.items || [];
-  MESH_NOW = data.now || Math.floor(Date.now()/1000);
+  MESH_NOW = data.now || Math.floor(Date.now() / 1000);
 
   renderMeshDirectory();
   renderMeshNodes();

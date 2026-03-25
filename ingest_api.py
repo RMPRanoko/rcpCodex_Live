@@ -303,19 +303,13 @@ def get_radio_health_snapshot(db):
     pkt = radio["last_packet_ts"]
     age = None if pkt is None else max(0, now - int(pkt))
 
-    upish = {"up", "online", "connected", "ok", "active", "ready"}
-
-    # Important: this is "recently connected to live telemetry", not guaranteed physical USB state.
-    if transport_status in upish:
-        radio["usb_connected"] = True
-        network["online"] = True
-        network["status"] = "Online"
-    elif age is not None:
-        if age <= 300:
+    # Important: this is "recent live radio link", not guaranteed literal USB cable state.
+    if age is not None:
+        if age <= 120:
             radio["usb_connected"] = True
             network["online"] = True
             network["status"] = "Telemetry fresh"
-        elif age <= 1800:
+        elif age <= 600:
             radio["usb_connected"] = True
             network["online"] = True
             network["status"] = "Telemetry warm"
@@ -324,8 +318,8 @@ def get_radio_health_snapshot(db):
             network["online"] = False
             network["status"] = "Telemetry stale"
     else:
-        radio["usb_connected"] = None
-        network["online"] = None
+        radio["usb_connected"] = False
+        network["online"] = False
         network["status"] = transport_status.title() if transport_status else "No telemetry"
     print("health radio:", radio, "network:", network)
     return {"radio": radio, "network": network}
@@ -333,14 +327,38 @@ def get_radio_health_snapshot(db):
 @app.get("/health")
 def health():
     now = _now()
-    snap = get_radio_health_snapshot(keyring_store.db)
+
+    try:
+        snap = get_radio_health_snapshot(keyring_store.db)
+    except Exception as e:
+        print("health snapshot error:", e)
+        snap = None
+
+    if not isinstance(snap, dict):
+        snap = {
+            "radio": {
+                "usb_connected": False,
+                "battery_percent": None,
+                "tx_count": None,
+                "rx_count": None,
+                "chutil": None,
+                "air_utilization": None,
+                "rssi": None,
+                "snr": None,
+                "last_packet_ts": None,
+            },
+            "network": {
+                "online": False,
+                "status": "Health unavailable",
+            },
+        }
 
     return {
         "ok": True,
         "time": now,
         "kam_count": keyring_store.count(),
-        "radio": snap["radio"],
-        "network": snap["network"],
+        "radio": snap.get("radio", {}),
+        "network": snap.get("network", {}),
     }
 
 from fastapi.responses import StreamingResponse
@@ -1864,7 +1882,11 @@ def mesh_nodes(
     where = ["fabric=?"]
     args: list = [fabric]
 
-    if max_age_sec is not None:
+    if only_fresh:
+        cutoff = int(now - 900)  # 15 minutes
+        where.append("(last_heard_ts IS NOT NULL AND last_heard_ts >= ?)")
+        args.append(cutoff)
+    elif max_age_sec is not None:
         cutoff = int(now - int(max_age_sec))
         where.append("(last_heard_ts IS NOT NULL AND last_heard_ts >= ?)")
         args.append(cutoff)
