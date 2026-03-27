@@ -480,6 +480,20 @@ function gpsFreshnessTs(n) {
   );
 }
 
+function meshFreshnessTs(n) {
+  return Math.max(
+    Number(n?.last_heard_ts || 0),
+    Number(n?.updated_ts || 0)
+  );
+}
+
+function meshPassesFreshness(n, nowSec) {
+  const ts = meshFreshnessTs(n);
+  if (!MESH_HIDE_STALE) return true;
+  if (!ts) return false;
+  return (nowSec - ts) <= Number(MESH_MAX_AGE_SEC || 1800);
+}
+
 function gpsColorForNode(n, nowSec) {
   const freshness = gpsFreshness(gpsFreshnessTs(n), nowSec);
   if (freshness === "active") return "#22c55e";
@@ -552,7 +566,10 @@ function renderGpsMap() {
   GPS_LAYER.clearLayers();
 
   const nowSec = MESH_NOW || Math.floor(Date.now() / 1000);
-  const nodes = (MESH_NODES || []).filter(n => getMeshLatLon(n));
+  const nodes = (MESH_NODES || []).filter(n => {
+    if (!getMeshLatLon(n)) return false;
+      return meshPassesFreshness(n, nowSec);
+  });
 
   if (!nodes.length) {
     msg.textContent = "No GPS-capable nodes available.";
