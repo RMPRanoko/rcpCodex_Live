@@ -468,30 +468,24 @@ function getMeshLatLon(n) {
 function gpsFreshness(ts, nowSec) {
   if (!ts) return "stale";
   const age = Math.max(0, nowSec - Number(ts || 0));
-  if (age <= 60 * 15) return "active";
-  if (age <= 60 * 90) return "warm";
+  if (age <= 60 * 5) return "active";
+  if (age <= 60 * 30) return "warm";
   return "stale";
 }
 
-function gpsFreshnessTs(n) {
-  return Math.max(
-    Number(n?.last_heard_ts || 0),
-    Number(n?.updated_ts || 0)
-  );
-}
-
-function meshFreshnessTs(n) {
-  return Math.max(
-    Number(n?.last_heard_ts || 0),
-    Number(n?.updated_ts || 0)
-  );
+function gpsBaseTs(n) {
+  return Number(n?.updated_ts || n?.last_heard_ts || 0);
 }
 
 function meshPassesFreshness(n, nowSec) {
-  const ts = meshFreshnessTs(n);
+  const ts = gpsBaseTs(n);
   if (!MESH_HIDE_STALE) return true;
   if (!ts) return false;
   return (nowSec - ts) <= Number(MESH_MAX_AGE_SEC || 1800);
+}
+
+function gpsFreshnessTs(n) {
+  return gpsBaseTs(n);
 }
 
 function gpsColorForNode(n, nowSec) {
@@ -503,7 +497,8 @@ function gpsColorForNode(n, nowSec) {
 
 function gpsPopupHtml(n, nowSec) {
   const freshTs = gpsFreshnessTs(n);
-  const when = freshTs ? tsToLocal(freshTs) : "—";
+  const heardTs = Number(n?.last_heard_ts || 0);
+  const when = heardTs ? tsToLocal(heardTs) : "—";
   const freshness = gpsFreshness(freshTs, nowSec);
   const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
   const loc = getMeshLatLon(n);
@@ -566,10 +561,22 @@ function renderGpsMap() {
   GPS_LAYER.clearLayers();
 
   const nowSec = MESH_NOW || Math.floor(Date.now() / 1000);
+  console.log("[gps freshness sample]", {
+  nowSec,
+  maxAge: MESH_MAX_AGE_SEC,
+  hideStale: MESH_HIDE_STALE,
+  first: (MESH_NODES || []).slice(0, 5).map(n => ({
+    id: n.node_id,
+    last_heard_ts: n.last_heard_ts,
+    updated_ts: n.updated_ts,
+    baseTs: gpsBaseTs(n),
+    freshness: gpsFreshness(gpsBaseTs(n), nowSec),
+  }))
+});
   const nodes = (MESH_NODES || []).filter(n => {
-    if (!getMeshLatLon(n)) return false;
-      return meshPassesFreshness(n, nowSec);
-  });
+  if (!getMeshLatLon(n)) return false;
+  return meshPassesFreshness(n, nowSec);
+});
 
   if (!nodes.length) {
     msg.textContent = "No GPS-capable nodes available.";
@@ -2411,16 +2418,18 @@ document.addEventListener("change", (e) => {
 document.addEventListener("input", (e) => {
   if (e.target && e.target.id === "q_mesh") renderMeshNodes();
 });
-document.getElementById("mesh_hide_stale")?.addEventListener("change", async (e) => {
+document.getElementById("mesh_hide_stale")?.addEventListener("change", (e) => {
   pauseAuto();
   MESH_HIDE_STALE = !!e.target.checked;
-  await refreshMeshNodes();
+  renderMeshDirectory();
+  renderGpsMap();
 });
 
-document.getElementById("mesh_fresh_window")?.addEventListener("change", async (e) => {
+document.getElementById("mesh_fresh_window")?.addEventListener("change", (e) => {
   pauseAuto();
   MESH_MAX_AGE_SEC = Number(e.target.value || 1800);
-  await refreshMeshNodes();
+  renderMeshDirectory();
+  renderGpsMap();
 });
 
 document.getElementById("mesh_refresh")?.addEventListener("click", async () => {
