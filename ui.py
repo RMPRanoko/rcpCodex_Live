@@ -465,62 +465,100 @@ function getMeshLatLon(n) {
   return { lat, lon };
 }
 
-function gpsFreshness(ts, nowSec) {
+function freshnessBucket(ts, nowSec, activeSec = 300, warmSec = 1800) {
   if (!ts) return "stale";
   const age = Math.max(0, nowSec - Number(ts || 0));
-  if (age <= 60 * 5) return "active";
-  if (age <= 60 * 30) return "warm";
+  if (age <= activeSec) return "active";
+  if (age <= warmSec) return "warm";
   return "stale";
 }
 
-function gpsBaseTs(n) {
-  return Number(n?.updated_ts || n?.last_heard_ts || 0);
+function freshnessColor(bucket) {
+  if (bucket === "active") return "#22c55e";
+  if (bucket === "warm") return "#f59e0b";
+  return "#9ca3af";
 }
 
-function meshPassesFreshness(n, nowSec) {
-  const ts = gpsBaseTs(n);
+function dirFreshnessTs(n) {
+  return Number(n?.updated_ts || 0);
+}
+
+function heardFreshnessTs(n) {
+  return Number(n?.last_heard_ts || 0);
+}
+
+function dirFreshness(n, nowSec) {
+  return freshnessBucket(dirFreshnessTs(n), nowSec, 300, 1800);
+}
+
+function heardFreshness(n, nowSec) {
+  return freshnessBucket(heardFreshnessTs(n), nowSec, 300, 7200);
+}
+
+function gpsBorderColorForNode(n, nowSec) {
+  return freshnessColor(heardFreshness(n, nowSec));
+}
+
+function meshPassesDirectoryFreshness(n, nowSec) {
+  const ts = dirFreshnessTs(n);
   if (!MESH_HIDE_STALE) return true;
   if (!ts) return false;
   return (nowSec - ts) <= Number(MESH_MAX_AGE_SEC || 1800);
 }
 
-function gpsFreshnessTs(n) {
-  return gpsBaseTs(n);
-}
-
 function gpsColorForNode(n, nowSec) {
-  const freshness = gpsFreshness(gpsFreshnessTs(n), nowSec);
-  if (freshness === "active") return "#22c55e";
-  if (freshness === "warm") return "#f59e0b";
-  return "#9ca3af";
+  return freshnessColor(dirFreshness(n, nowSec));
 }
 
 function gpsPopupHtml(n, nowSec) {
-  const freshTs = gpsFreshnessTs(n);
-  const heardTs = Number(n?.last_heard_ts || 0);
-  const when = heardTs ? tsToLocal(heardTs) : "—";
-  const freshness = gpsFreshness(freshTs, nowSec);
+  const dirTs = dirFreshnessTs(n);
+  const heardTs = heardFreshnessTs(n);
+
+  const dirBucket = dirFreshness(n, nowSec);
+  const heardBucket = heardFreshness(n, nowSec);
+
+  const dirWhen = dirTs ? tsToLocal(dirTs) : "—";
+  const heardWhen = heardTs ? tsToLocal(heardTs) : "—";
+
   const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
   const loc = getMeshLatLon(n);
 
+  const dirColor = freshnessColor(dirBucket);
+  const heardColor = freshnessColor(heardBucket);
+
   return `
-    <div style="min-width:220px;">
+    <div style="min-width:240px;">
       <div style="font-weight:700; margin-bottom:4px;">${esc(meshName(n))}</div>
       <div><span class="muted">Node:</span> <span class="mono">${esc(n.node_id || ("mt:" + n.node_num))}</span></div>
       <div><span class="muted">HW:</span> ${esc(n.hw_model || "—")}</div>
       <div><span class="muted">Hops:</span> ${esc(String(hops))}</div>
-      <div><span class="muted">Last heard:</span> ${esc(when)}</div>
-      <div><span class="muted">Freshness:</span> ${esc(freshness)}</div>
+
+      <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;">
+        <span style="display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:999px; background:${dirColor}22; border:1px solid ${dirColor}66; font-size:12px;">
+          <span style="width:8px; height:8px; border-radius:50%; background:${dirColor}; display:inline-block;"></span>
+          Directory: ${esc(dirBucket)}
+        </span>
+        <span style="display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:999px; background:${heardColor}22; border:1px solid ${heardColor}66; font-size:12px;">
+          <span style="width:8px; height:8px; border-radius:50%; background:${heardColor}; display:inline-block;"></span>
+          RF heard: ${esc(heardBucket)}
+        </span>
+      </div>
+
+      <div style="margin-top:8px;"><span class="muted">Directory updated:</span> ${esc(dirWhen)}</div>
+      <div><span class="muted">Last heard:</span> ${esc(heardWhen)}</div>
+
       ${
         loc
           ? `<div><span class="muted">GPS:</span> ${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}</div>`
           : ""
       }
+
       ${
         n?.battery_level !== undefined && n?.battery_level !== null
           ? `<div><span class="muted">Battery:</span> ${esc(String(n.battery_level))}%</div>`
           : ""
       }
+
       ${
         n?.node_id
           ? `<div style="margin-top:8px;"><button class="btn" data-open-node="${esc(n.node_id)}">Open details</button></div>`
@@ -561,21 +599,16 @@ function renderGpsMap() {
   GPS_LAYER.clearLayers();
 
   const nowSec = MESH_NOW || Math.floor(Date.now() / 1000);
-  console.log("[gps freshness sample]", {
-  nowSec,
-  maxAge: MESH_MAX_AGE_SEC,
-  hideStale: MESH_HIDE_STALE,
-  first: (MESH_NODES || []).slice(0, 5).map(n => ({
-    id: n.node_id,
-    last_heard_ts: n.last_heard_ts,
-    updated_ts: n.updated_ts,
-    baseTs: gpsBaseTs(n),
-    freshness: gpsFreshness(gpsBaseTs(n), nowSec),
-  }))
+  const allGpsNodes = (MESH_NODES || []).filter(n => getMeshLatLon(n));
+
+const nodes = allGpsNodes.filter(n => {
+  return meshPassesDirectoryFreshness(n, nowSec);
 });
-  const nodes = (MESH_NODES || []).filter(n => {
-  if (!getMeshLatLon(n)) return false;
-  return meshPassesFreshness(n, nowSec);
+
+const heardFreshCount = allGpsNodes.filter(n => {
+  const ts = heardFreshnessTs(n);
+  if (!ts) return false;
+  return (nowSec - ts) <= Number(MESH_MAX_AGE_SEC || 1800);
 });
 
   if (!nodes.length) {
@@ -583,7 +616,10 @@ function renderGpsMap() {
     return;
   }
 
-  msg.textContent = `${nodes.length} GPS-capable node(s) shown.`;
+  msg.textContent =
+  `${nodes.length} GPS-capable node(s) shown • ` +
+  `${heardFreshCount.length} heard within ${Math.round(Number(MESH_MAX_AGE_SEC || 1800) / 60)}m • ` +
+  `fill=directory, ring=RF heard`;
 
   const bounds = [];
 
@@ -591,15 +627,16 @@ function renderGpsMap() {
     const loc = getMeshLatLon(n);
     if (!loc) continue;
 
-    const color = gpsColorForNode(n, nowSec);
+const fillColor = gpsColorForNode(n, nowSec);         // directory freshness
+const borderColor = gpsBorderColorForNode(n, nowSec); // RF-heard freshness
 
-    const marker = L.circleMarker([loc.lat, loc.lon], {
-      radius: 7,
-      color,
-      weight: 2,
-      fillColor: color,
-      fillOpacity: 0.85,
-    });
+const marker = L.circleMarker([loc.lat, loc.lon], {
+  radius: 7,
+  color: borderColor,
+  weight: 3,
+  fillColor: fillColor,
+  fillOpacity: 0.85,
+});
 
     marker.bindPopup(gpsPopupHtml(n, nowSec));
     marker.on("popupopen", () => {
