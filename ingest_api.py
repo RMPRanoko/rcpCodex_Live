@@ -150,13 +150,15 @@ def get_radio_health_snapshot(db):
       LIMIT 1
     """).fetchone()
 
-    transport_row = db.execute("""
-      SELECT transport, status, source, last_seen_ts, meta_json
-      FROM mcn_transport_last
-      WHERE lower(transport)='meshtastic'
-      ORDER BY COALESCE(last_seen_ts, 0) DESC
-      LIMIT 1
-    """).fetchone()
+    transport_rows = db.execute("""
+        SELECT node_id, transport, status, source, last_seen_ts, meta_json
+        FROM mcn_transport_last
+        WHERE lower(transport)='meshtastic'
+        ORDER BY COALESCE(last_seen_ts, 0) DESC
+        LIMIT 12
+    """).fetchall()
+
+    transport_row = transport_rows[0] if transport_rows else None
 
     radio = {
         "usb_connected": None,
@@ -229,76 +231,165 @@ def get_radio_health_snapshot(db):
                 dst[key] = iv
             return
 
+    def first_present(d: dict, *keys):
+        for k in keys:
+            if k in d:
+                return d.get(k)
+        return None
+
+    def parse_json_obj(raw):
+        try:
+            obj = json.loads(raw or "{}")
+            return obj if isinstance(obj, dict) else {}
+        except Exception:
+            return {}
+
+    def has_value(dst: dict, key: str) -> bool:
+        return dst.get(key) is not None
+    
+    def fill_radio_from_meta(dst: dict, meta: dict, row_last_seen_ts=None):
+        if not has_value(dst, "battery_percent"):
+            set_if_valid(
+                dst,
+                "battery_percent",
+                first_present(meta, "batteryLevel", "battery_percent", "battery", "batt"),
+                kind="battery",
+            )
+
+        if not has_value(dst, "tx_count"):
+            set_if_valid(
+                dst,
+                "tx_count",
+                first_present(meta, "tx_count", "tx"),
+                kind="count",
+            )
+
+        if not has_value(dst, "rx_count"):
+            set_if_valid(
+                dst,
+                "rx_count",
+                first_present(meta, "rx_count", "rx"),
+                kind="count",
+            )
+
+        if not has_value(dst, "chutil"):
+            set_if_valid(
+                dst,
+                "chutil",
+                first_present(meta, "channelUtilization", "channel_utilization", "chutil"),
+                kind="util",
+            )
+
+        if not has_value(dst, "air_utilization"):
+            set_if_valid(
+                dst,
+                "air_utilization",
+                first_present(meta, "airUtilTx", "air_utilization", "airtime_utilization"),
+                kind="util",
+            )
+
+        if not has_value(dst, "rssi"):
+            set_if_valid(
+                dst,
+                "rssi",
+                first_present(meta, "rssi", "last_rssi"),
+                kind="rssi",
+            )
+
+        if not has_value(dst, "snr"):
+            set_if_valid(
+                dst,
+                "snr",
+                first_present(meta, "snr", "last_snr"),
+                kind="snr",
+            )
+
+        if not has_value(dst, "last_packet_ts"):
+            set_if_valid(dst, "last_packet_ts", row_last_seen_ts, kind="ts")
+
     transport_meta = {}
     transport_status = None
 
     if transport_row:
-        transport, status, source, last_seen_ts, meta_json = transport_row
+        node_id, transport, status, source, last_seen_ts, meta_json = transport_row
         transport_status = (status or "").strip().lower()
 
-        try:
-            transport_meta = json.loads(meta_json or "{}")
-        except Exception:
-            transport_meta = {}
+        transport_meta = parse_json_obj(meta_json)
 
-        set_if_valid(radio, "battery_percent",
-                     transport_meta.get("batteryLevel")
-                     or transport_meta.get("battery_percent")
-                     or transport_meta.get("battery")
-                     or transport_meta.get("batt"),
-                     kind="battery")
+    anchored_mesh_row = None
 
-        set_if_valid(radio, "tx_count",
-                     transport_meta.get("tx_count")
-                     or transport_meta.get("tx"),
-                     kind="count")
+    node_id_text = None
+    if isinstance(node_id, (bytes, bytearray)):
+        node_id_text = node_id.hex()
+    elif node_id is not None:
+        node_id_text = str(node_id)
 
-        set_if_valid(radio, "rx_count",
-                     transport_meta.get("rx_count")
-                     or transport_meta.get("rx"),
-                     kind="count")
+    meta_node_id = first_present(transport_meta, "node_id", "id")
+    if meta_node_id:
+        meta_node_id = str(meta_node_id).strip().lower()
 
-        set_if_valid(radio, "chutil",
-                     transport_meta.get("channelUtilization")
-                     or transport_meta.get("channel_utilization")
-                     or transport_meta.get("chutil"),
-                     kind="util")
+    lookup_node_id = meta_node_id or node_id_text
 
-        set_if_valid(radio, "air_utilization",
-                     transport_meta.get("airUtilTx")
-                     or transport_meta.get("air_utilization")
-                     or transport_meta.get("airtime_utilization"),
-                     kind="util")
+    if lookup_node_id:
+        anchored_mesh_row = db.execute("""
+            SELECT node_num, node_id, short_name, long_name, last_heard_ts, snr, rssi, updated_ts
+            FROM mcn_mesh_node
+            WHERE lower(node_id)=lower(?)
+            ORDER BY COALESCE(last_heard_ts, 0) DESC, updated_ts DESC
+            LIMIT 1
+            """, (lookup_node_id,)).fetchone()
 
-        set_if_valid(radio, "rssi",
-                     transport_meta.get("rssi")
-                     or transport_meta.get("last_rssi"),
-                     kind="rssi")
+    fill_radio_from_meta(radio, transport_meta, last_seen_ts)
 
-        set_if_valid(radio, "snr",
-                     transport_meta.get("snr")
-                     or transport_meta.get("last_snr"),
-                     kind="snr")
+    for row in transport_rows[1:]:
+        if all(
+            radio.get(k) is not None
+            for k in ("battery_percent", "tx_count", "rx_count", "chutil", "air_utilization", "rssi", "snr", "last_packet_ts")
+        ):
+            break
 
-        set_if_valid(radio, "last_packet_ts", last_seen_ts, kind="ts")
+        row_node_id, row_transport, row_status, row_source, row_last_seen_ts, row_meta_json = row
+        row_meta = parse_json_obj(row_meta_json)
+        fill_radio_from_meta(radio, row_meta, row_last_seen_ts)
 
-    if mesh_row:
+    chosen_mesh_row = anchored_mesh_row or mesh_row
+
+    if chosen_mesh_row:
         (
-            node_num,
-            node_id,
-            short_name,
-            long_name,
+            mesh_node_num,
+            mesh_node_id,
+            mesh_short_name,
+            mesh_long_name,
             last_heard_ts,
-            snr,
-            rssi,
-            updated_ts,
-        ) = mesh_row
+            mesh_snr,
+            mesh_rssi,
+            mesh_updated_ts,
+        ) = chosen_mesh_row
 
         set_if_valid(radio, "last_packet_ts", last_heard_ts, kind="ts")
 
-        # Prefer real mesh values when valid
-        set_if_valid(radio, "rssi", rssi, kind="rssi")
-        set_if_valid(radio, "snr", snr, kind="snr")
+        # Prefer mesh table values when valid
+        set_if_valid(radio, "rssi", mesh_rssi, kind="rssi")
+        set_if_valid(radio, "snr", mesh_snr, kind="snr")
+
+    fresh_ts_candidates = []
+
+    if radio.get("last_packet_ts") is not None:
+        fresh_ts_candidates.append(int(radio["last_packet_ts"]))
+
+    if transport_row:
+        _, _, _, _, anchor_last_seen_ts, _ = transport_row
+        if anchor_last_seen_ts:
+            fresh_ts_candidates.append(int(anchor_last_seen_ts))
+
+    if chosen_mesh_row:
+        if last_heard_ts:
+            fresh_ts_candidates.append(int(last_heard_ts))
+        if mesh_updated_ts:
+            fresh_ts_candidates.append(int(mesh_updated_ts))
+
+    if fresh_ts_candidates:
+        radio["last_packet_ts"] = max(fresh_ts_candidates)
 
     pkt = radio["last_packet_ts"]
     age = None if pkt is None else max(0, now - int(pkt))
@@ -1903,6 +1994,10 @@ def mesh_nodes(
 
     rows = keyring_store.db.execute(sql, tuple(args)).fetchall()
 
+    def mcn_id_from_mt(node_num: int) -> str:
+        src = f"mt:{int(node_num)}"
+        return hashlib.sha256(src.encode("utf-8")).digest().hex()
+
     items = []
     for r in rows:
         (fabric,node_num,node_id,short_name,long_name,hw_model,role,
@@ -1911,6 +2006,7 @@ def mesh_nodes(
             "fabric": fabric,
             "node_num": int(node_num),
             "node_id": node_id,
+            "mcn_node_id": mcn_id_from_mt(int(node_num)),
             "short_name": short_name,
             "long_name": long_name,
             "hw_model": hw_model,

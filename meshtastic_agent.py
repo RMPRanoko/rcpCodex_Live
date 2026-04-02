@@ -261,6 +261,7 @@ def poll_telemetry(iface):
             pos  = info.get("position") or {}
             dev  = info.get("deviceMetrics") or {}
             env  = info.get("environmentMetrics") or {}
+            local = info.get("localStats") or {}
 
             meta = {
                 "node_key": node_key,
@@ -272,16 +273,23 @@ def poll_telemetry(iface):
                 "role": user.get("role"),
                 "macaddr": user.get("macaddr"),
 
-                "lastHeard": info.get("lastHeard") or info.get("last_heard"),
+                "lastHeard": info["lastHeard"] if "lastHeard" in info else info.get("last_heard"),
                 "snr": info.get("snr"),
                 "rssi": info.get("rssi"),
-                "hops": info.get("hopsAway") or info.get("hops_away") or info.get("hops"),
+                "hops": (
+                info["hopsAway"] if "hopsAway" in info
+                else info["hops_away"] if "hops_away" in info
+                else info.get("hops")
+                ),
 
-                "batteryLevel": dev.get("batteryLevel") or dev.get("battery_level"),
+                "batteryLevel": dev["batteryLevel"] if "batteryLevel" in dev else dev.get("battery_level"),
                 "voltage": dev.get("voltage"),
-                "channelUtilization": dev.get("channelUtilization") or dev.get("channel_utilization"),
-                "airUtilTx": dev.get("airUtilTx") or dev.get("air_util_tx"),
+                "channelUtilization": dev["channelUtilization"] if "channelUtilization" in dev else dev.get("channel_utilization"),
+                "airUtilTx": dev["airUtilTx"] if "airUtilTx" in dev else dev.get("air_util_tx"),
                 "uptimeSeconds": dev.get("uptimeSeconds") or dev.get("uptime_seconds"),
+
+                "tx_count": local.get("numPacketsTx") if "numPacketsTx" in local else local.get("tx"),
+                "rx_count": local.get("numPacketsRx") if "numPacketsRx" in local else local.get("rx"),
 
                 # position can be either latitude/longitude or latitudeI/longitudeI; you have both in output
                 "lat": pos.get("latitude") or pos.get("lat"),

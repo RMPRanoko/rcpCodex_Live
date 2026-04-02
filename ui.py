@@ -87,7 +87,7 @@ UI_HTML = r"""<!doctype html>
       <div id="dh_battery" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">TX / RX</div>
+      <div class="muted" style="font-size:11px;">TX / RX (if available)</div>
       <div id="dh_txrx" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
@@ -271,6 +271,12 @@ UI_HTML = r"""<!doctype html>
     <option value="86400">Fresh ≤ 24h</option>
   </select>
 
+<label class="muted" style="font-size:12px;">Mode</label>
+<select id="mesh_view_mode" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+  <option value="directory" selected>Directory</option>
+  <option value="heard">RF heard</option>
+</select>
+
   <button id="mesh_refresh" class="btn">Refresh</button>
 </div>
 
@@ -348,6 +354,7 @@ let GPS_MAP = null;
 let GPS_LAYER = null;
 let GPS_FIRST_FIT = true;
 let SUBJECTS_PAGE = 1;
+let MESH_VIEW_MODE = "directory"; // "directory" | "heard"
 
 const SUBJECTS_PAGE_SIZE = 15;
 
@@ -383,7 +390,7 @@ function setText(id, value) {
 
 function fmtPct(v) {
   const n = Number(v);
-  if (!Number.isFinite(n)) return "—";
+  if (!Number.isFinite(n) || n <= 0) return "—";
   return `${n}%`;
 }
 
@@ -391,8 +398,8 @@ function fmtDbPair(rssi, snr) {
   const rr = Number(rssi);
   const ss = Number(snr);
   const parts = [];
-  if (Number.isFinite(rr)) parts.push(`RSSI ${rr}`);
-  if (Number.isFinite(ss)) parts.push(`SNR ${ss}`);
+  if (Number.isFinite(rr) && rr < 0) parts.push(`RSSI ${rr}`);
+  if (Number.isFinite(ss) && Math.abs(ss) > 0.01) parts.push(`SNR ${ss}`);
   return parts.length ? parts.join(" • ") : "—";
 }
 
@@ -465,66 +472,88 @@ function getMeshLatLon(n) {
   return { lat, lon };
 }
 
-function freshnessBucket(ts, nowSec, activeSec = 300, warmSec = 1800) {
+function meshModeTs(n) {
+  const heardTs = Number(n?.last_heard_ts || 0);
+  const updatedTs = Number(n?.updated_ts || 0);
+
+  if (MESH_VIEW_MODE === "heard") {
+    return heardTs;
+  }
+
+  // Directory mode should still prefer real heard time.
+  // Only fall back to directory update time when no heard time exists.
+  return heardTs || updatedTs || 0;
+}
+
+function meshFreshnessBucket(n, nowSec) {
+  const heardTs = Number(n?.last_heard_ts || 0);
+  const updatedTs = Number(n?.updated_ts || 0);
+  const ts = meshModeTs(n);
+
+  if (MESH_VIEW_MODE === "directory" && !heardTs && updatedTs) {
+    return "directory_only";
+  }
+
   if (!ts) return "stale";
-  const age = Math.max(0, nowSec - Number(ts || 0));
-  if (age <= activeSec) return "active";
-  if (age <= warmSec) return "warm";
+
+  const age = Math.max(0, nowSec - ts);
+
+  if (age <= 60 * 5) return "active";
+  if (age <= 60 * 30) return "warm";
+  if (age <= 60 * 120) return "aging";
   return "stale";
 }
 
-function freshnessColor(bucket) {
+function meshFreshnessColor(bucket) {
   if (bucket === "active") return "#22c55e";
   if (bucket === "warm") return "#f59e0b";
+  if (bucket === "aging") return "#f59e0b";
+  if (bucket === "directory_only") return "#60a5fa";
   return "#9ca3af";
 }
 
-function dirFreshnessTs(n) {
-  return Number(n?.updated_ts || 0);
-}
-
-function heardFreshnessTs(n) {
-  return Number(n?.last_heard_ts || 0);
-}
-
-function dirFreshness(n, nowSec) {
-  return freshnessBucket(dirFreshnessTs(n), nowSec, 300, 1800);
-}
-
-function heardFreshness(n, nowSec) {
-  return freshnessBucket(heardFreshnessTs(n), nowSec, 300, 7200);
-}
-
-function gpsBorderColorForNode(n, nowSec) {
-  return freshnessColor(heardFreshness(n, nowSec));
-}
-
-function meshPassesDirectoryFreshness(n, nowSec) {
-  const ts = dirFreshnessTs(n);
+function meshPassesWindow(n, nowSec) {
   if (!MESH_HIDE_STALE) return true;
-  if (!ts) return false;
-  return (nowSec - ts) <= Number(MESH_MAX_AGE_SEC || 1800);
-}
 
-function gpsColorForNode(n, nowSec) {
-  return freshnessColor(dirFreshness(n, nowSec));
+  const heardTs = Number(n?.last_heard_ts || 0);
+  const updatedTs = Number(n?.updated_ts || 0);
+  const maxAge = Number(MESH_MAX_AGE_SEC || 1800);
+
+  if (MESH_VIEW_MODE === "heard") {
+    if (!heardTs) return false;
+    return (nowSec - heardTs) <= maxAge;
+  }
+
+  // Directory mode:
+  // 1) If we have real RF-heard time, respect the freshness window.
+  if (heardTs) {
+    return (nowSec - heardTs) <= maxAge;
+  }
+
+  // 2) If this is directory-only, still respect the freshness window,
+  //    but use updated_ts as the fallback age signal.
+  if (updatedTs) {
+    return (nowSec - updatedTs) <= maxAge;
+  }
+
+  return false;
 }
 
 function gpsPopupHtml(n, nowSec) {
-  const dirTs = dirFreshnessTs(n);
-  const heardTs = heardFreshnessTs(n);
+  const modeTs = meshModeTs(n);
+  const modeBucket = meshFreshnessBucket(n, nowSec);
 
-  const dirBucket = dirFreshness(n, nowSec);
-  const heardBucket = heardFreshness(n, nowSec);
+  const updatedTs = Number(n?.updated_ts || 0);
+  const heardTs = Number(n?.last_heard_ts || 0);
 
-  const dirWhen = dirTs ? tsToLocal(dirTs) : "—";
+  const updatedWhen = updatedTs ? tsToLocal(updatedTs) : "—";
   const heardWhen = heardTs ? tsToLocal(heardTs) : "—";
 
   const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
   const loc = getMeshLatLon(n);
 
-  const dirColor = freshnessColor(dirBucket);
-  const heardColor = freshnessColor(heardBucket);
+  const modeColor = meshFreshnessColor(modeBucket);
+  const modeLabel = MESH_VIEW_MODE === "heard" ? "RF heard" : "Directory";
 
   return `
     <div style="min-width:240px;">
@@ -534,17 +563,14 @@ function gpsPopupHtml(n, nowSec) {
       <div><span class="muted">Hops:</span> ${esc(String(hops))}</div>
 
       <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;">
-        <span style="display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:999px; background:${dirColor}22; border:1px solid ${dirColor}66; font-size:12px;">
-          <span style="width:8px; height:8px; border-radius:50%; background:${dirColor}; display:inline-block;"></span>
-          Directory: ${esc(dirBucket)}
-        </span>
-        <span style="display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:999px; background:${heardColor}22; border:1px solid ${heardColor}66; font-size:12px;">
-          <span style="width:8px; height:8px; border-radius:50%; background:${heardColor}; display:inline-block;"></span>
-          RF heard: ${esc(heardBucket)}
+        <span style="display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:999px; background:${modeColor}22; border:1px solid ${modeColor}66; font-size:12px;">
+          <span style="width:8px; height:8px; border-radius:50%; background:${modeColor}; display:inline-block;"></span>
+          ${esc(modeLabel)}: ${esc(modeBucket)}
         </span>
       </div>
 
-      <div style="margin-top:8px;"><span class="muted">Directory updated:</span> ${esc(dirWhen)}</div>
+      <div style="margin-top:8px;"><span class="muted">Mode timestamp:</span> ${esc(modeTs ? tsToLocal(modeTs) : "—")}</div>
+      <div><span class="muted">Directory updated:</span> ${esc(updatedWhen)}</div>
       <div><span class="muted">Last heard:</span> ${esc(heardWhen)}</div>
 
       ${
@@ -560,8 +586,8 @@ function gpsPopupHtml(n, nowSec) {
       }
 
       ${
-        n?.node_id
-          ? `<div style="margin-top:8px;"><button class="btn" data-open-node="${esc(n.node_id)}">Open details</button></div>`
+        n?.mcn_node_id
+          ? `<div style="margin-top:8px;"><button class="btn" data-open-node="${esc(n.mcn_node_id)}">Open details</button></div>`
           : ""
       }
     </div>
@@ -600,13 +626,10 @@ function renderGpsMap() {
 
   const nowSec = MESH_NOW || Math.floor(Date.now() / 1000);
   const allGpsNodes = (MESH_NODES || []).filter(n => getMeshLatLon(n));
+  const nodes = allGpsNodes.filter(n => meshPassesWindow(n, nowSec));
 
-const nodes = allGpsNodes.filter(n => {
-  return meshPassesDirectoryFreshness(n, nowSec);
-});
-
-const heardFreshCount = allGpsNodes.filter(n => {
-  const ts = heardFreshnessTs(n);
+  const modeFreshCount = allGpsNodes.filter(n => {
+  const ts = meshModeTs(n);
   if (!ts) return false;
   return (nowSec - ts) <= Number(MESH_MAX_AGE_SEC || 1800);
 });
@@ -618,8 +641,8 @@ const heardFreshCount = allGpsNodes.filter(n => {
 
   msg.textContent =
   `${nodes.length} GPS-capable node(s) shown • ` +
-  `${heardFreshCount.length} heard within ${Math.round(Number(MESH_MAX_AGE_SEC || 1800) / 60)}m • ` +
-  `fill=directory, ring=RF heard`;
+  `${modeFreshCount.length} within ${Math.round(Number(MESH_MAX_AGE_SEC || 1800) / 60)}m • ` +
+  `mode=${MESH_VIEW_MODE}`;
 
   const bounds = [];
 
@@ -627,13 +650,13 @@ const heardFreshCount = allGpsNodes.filter(n => {
     const loc = getMeshLatLon(n);
     if (!loc) continue;
 
-const fillColor = gpsColorForNode(n, nowSec);         // directory freshness
-const borderColor = gpsBorderColorForNode(n, nowSec); // RF-heard freshness
+const bucket = meshFreshnessBucket(n, nowSec);
+const fillColor = meshFreshnessColor(bucket);
 
 const marker = L.circleMarker([loc.lat, loc.lon], {
   radius: 7,
-  color: borderColor,
-  weight: 3,
+  color: fillColor,
+  weight: 2,
   fillColor: fillColor,
   fillOpacity: 0.85,
 });
@@ -982,36 +1005,36 @@ function renderDeviceHealth(health) {
   const lastPacketTs =
     Number(radio?.last_packet_ts ?? radio?.last_rx_ts ?? radio?.last_seen_ts ?? NaN);
 
+  const pktAgeSec = Number.isFinite(lastPacketTs)
+    ? Math.max(0, Math.floor(Date.now() / 1000) - Number(lastPacketTs))
+    : null;
+
   setText(
     "dh_usb",
-    radio?.usb_connected === true ? "Connected" :
-    radio?.usb_connected === false ? "Disconnected" :
-    radio?.serial_connected === true ? "Connected" :
-    radio?.serial_connected === false ? "Disconnected" :
-    "—"
+    pktAgeSec === null ? "No telemetry" :
+    pktAgeSec <= 120 ? "Live" :
+    pktAgeSec <= 600 ? "Warm" :
+    "Stale"
   );
 
+  const batt = Number(radio?.battery_percent);
   setText(
     "dh_battery",
-    Number.isFinite(Number(radio?.battery_percent))
-      ? `${Number(radio.battery_percent)}%`
-      : (radio?.battery_text || "—")
+    Number.isFinite(batt) && batt > 0 ? `${batt}%` : (radio?.battery_text || "—")
   );
 
+  const hasTxRx = Number.isFinite(tx) || Number.isFinite(rx);
   setText(
-    "dh_txrx",
-    (Number.isFinite(tx) || Number.isFinite(rx))
-      ? `${Number.isFinite(tx) ? tx : 0} / ${Number.isFinite(rx) ? rx : 0}`
-      : "—"
+  "dh_txrx",
+  hasTxRx ? `${Number.isFinite(tx) ? tx : 0} / ${Number.isFinite(rx) ? rx : 0}` : "Unavailable"
   );
 
   setText(
     "dh_network",
-    net?.online === true ? "Online" :
-    net?.online === false ? "Offline" :
-    net?.reachable === true ? "Reachable" :
-    net?.reachable === false ? "Unreachable" :
-    net?.status || "—"
+    pktAgeSec === null ? (net?.status || "—") :
+    pktAgeSec <= 120 ? "Online" :
+    pktAgeSec <= 600 ? "Degraded" :
+    "Offline"
   );
 
   setText(
@@ -1042,6 +1065,7 @@ function renderDeviceHealth(health) {
 
 async function loadAll() {
   wireDrawerAutoPause();
+  syncMeshModeFromUI();
 
   const health = await fetch(API + "/health").then(r => r.json());
   document.getElementById("status").textContent =
@@ -1150,29 +1174,56 @@ function renderMeshDirectory() {
   if (!host) return;
 
   const hideStale = !!document.getElementById("mesh_hide_stale")?.checked;
+  const maxAge = Number(MESH_MAX_AGE_SEC || 1800);
 
-  // selected freshness window in seconds (5m/30m/2h/24h)
-  const winSec = parseInt(document.getElementById("mesh_fresh_window")?.value || "1800", 10) || 1800;
-
-  // always use seconds
   const nowSec = (typeof MESH_NOW === "number" && MESH_NOW > 0)
     ? MESH_NOW
     : Math.floor(Date.now() / 1000);
 
-  let items = (MESH_NODES || []).slice();
+  const all = (MESH_NODES || []).slice();
 
-  // sort newest first (by your agent refresh OR last-heard)
-  items.sort((a, b) => {
-    const ta = Math.max(Number(a.last_heard_ts || 0), Number(a.updated_ts || 0));
-    const tb = Math.max(Number(b.last_heard_ts || 0), Number(b.updated_ts || 0));
-    return tb - ta;
-  });
-  if (hideStale) {
-    items = items.filter(n => {
-      const ts = Math.max(Number(n.last_heard_ts || 0), Number(n.updated_ts || 0));
-      if (!ts) return false;
-      return (nowSec - ts) <= winSec;
-    });
+  function heardTs(n) {
+    return Number(n?.last_heard_ts || 0);
+  }
+
+  function updatedTs(n) {
+    return Number(n?.updated_ts || 0);
+  }
+
+  function heardAge(n) {
+    const ts = heardTs(n);
+    return ts ? (nowSec - ts) : null;
+  }
+
+  function isFreshHeard(n) {
+    const age = heardAge(n);
+    return age !== null && age <= maxAge;
+  }
+
+  let items = [];
+
+  if (MESH_VIEW_MODE === "heard") {
+    items = all
+      .filter(n => heardTs(n) > 0)
+      .filter(n => !hideStale || isFreshHeard(n))
+      .sort((a, b) => heardTs(b) - heardTs(a));
+  } else {
+    // Directory mode = inventory view, always broader than RF heard
+    const freshHeard = all
+      .filter(n => isFreshHeard(n))
+      .sort((a, b) => heardTs(b) - heardTs(a));
+
+    const olderHeard = all
+      .filter(n => heardTs(n) > 0 && !isFreshHeard(n))
+      .sort((a, b) => heardTs(b) - heardTs(a));
+
+    const knownOnly = all
+      .filter(n => heardTs(n) <= 0 && updatedTs(n) > 0)
+      .sort((a, b) => updatedTs(b) - updatedTs(a));
+
+    items = hideStale
+      ? [...freshHeard, ...knownOnly]
+      : [...freshHeard, ...olderHeard, ...knownOnly];
   }
 
   if (!items.length) {
@@ -1181,11 +1232,45 @@ function renderMeshDirectory() {
   }
 
   host.innerHTML = items.map(n => {
-    const ts = Math.max(Number(n.last_heard_ts || 0), Number(n.updated_ts || 0));
-    const st = freshClass(ts, nowSec);
-    const last = ago(ts, nowSec);
-    const title = `${n.long_name || ""} ${n.hw_model || ""}`.trim();
+    const heard = heardTs(n);
+    const updated = updatedTs(n);
     const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : n.hops_away;
+    const title = `${n.long_name || ""} ${n.hw_model || ""}`.trim();
+
+    let stateLabel = "stale";
+    let stateClass = "UNKNOWN";
+    let subline = `no heard time • hops=${String(hops)}`;
+
+    if (MESH_VIEW_MODE === "heard") {
+      const age = heard ? (nowSec - heard) : null;
+      if (age !== null) {
+        if (age <= 60 * 5) {
+          stateLabel = "online";
+          stateClass = "TRUSTED";
+        } else if (age <= 60 * 30) {
+          stateLabel = "warm";
+          stateClass = "EXP";
+        } else if (age <= 60 * 120) {
+          stateLabel = "aging";
+          stateClass = "EXP";
+        }
+        subline = `${ago(heard, nowSec)} • hops=${String(hops)}`;
+      }
+    } else {
+      if (heard && isFreshHeard(n)) {
+        stateLabel = "heard";
+        stateClass = "TRUSTED";
+        subline = `heard ${ago(heard, nowSec)} • hops=${String(hops)}`;
+      } else if (heard) {
+        stateLabel = "older";
+        stateClass = "UNKNOWN";
+        subline = `last heard ${ago(heard, nowSec)} • hops=${String(hops)}`;
+      } else if (updated) {
+        stateLabel = "known";
+        stateClass = "EXP";
+        subline = `known in directory • updated ${ago(updated, nowSec)} • hops=${String(hops)}`;
+      }
+    }
 
     return `
       <div data-meshnode="${n.node_num}"
@@ -1196,8 +1281,8 @@ function renderMeshDirectory() {
             <div class="muted" style="font-size:11px;">${esc(title || "—")}</div>
           </div>
           <div style="text-align:right;">
-            <div><span class="pill ${st}">${st === "TRUSTED" ? "viable" : (st === "EXP" ? "warm" : "stale")}</span></div>
-            <div class="muted" style="font-size:11px;">${esc(last)} • hops=${esc(String(hops))}</div>
+            <div><span class="pill ${stateClass}">${stateLabel}</span></div>
+            <div class="muted" style="font-size:11px;">${esc(subline)}</div>
           </div>
         </div>
       </div>
@@ -1214,6 +1299,7 @@ function renderMeshDirectory() {
 }
 
 async function refreshMeshNodes() {
+  syncMeshModeFromUI();
   const params = new URLSearchParams();
   params.set("fabric", MESH_FABRIC);
   params.set("limit", "200");
@@ -1869,36 +1955,6 @@ async function sendRoomMsg() {
   await openRoom(ROOM_SELECTED);
 }
 
-async function saveNodeSettings(nodeIdHex) {
-  const msg = document.getElementById("nodeSaveMsg");
-  if (msg) msg.textContent = "Saving...";
-
-  const trustTier = document.getElementById("trustTier")?.value || "unknown";
-  const ownerType = document.getElementById("ownerType")?.value || "unknown";
-  const notes = document.getElementById("nodeNotes")?.value || "";
-  const pinBtn = document.getElementById("btnPin");
-  const pinned = pinBtn?.dataset?.pinned === "1";
-
-  const res = await fetch(API + "/mcn/node/" + nodeIdHex, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      pinned,
-      trust_tier: trustTier,
-      owner_type: ownerType,
-      notes,
-    }),
-  }).then(r => r.json()).catch(e => ({ ok:false, error:String(e) }));
-
-  if (!res.ok) {
-    if (msg) msg.textContent = "Error: " + (res.error || "save_failed");
-    return false;
-  }
-
-  if (msg) msg.textContent = "Saved.";
-  return true;
-}
-
 async function openNode(idHex, opts = {}) {
   idHex = normalizeNodeRef(idHex);
   SELECTED_NODE = idHex;
@@ -2229,17 +2285,14 @@ if (pinBtn) {
     const next = pinBtn.dataset.pinned === "1" ? "0" : "1";
     pinBtn.dataset.pinned = next;
     pinBtn.textContent = next === "1" ? "Unpin" : "Pin";
-    console.log("[pin toggled]", next);
   });
 }
 
 if (saveBtn) {
   saveBtn.addEventListener("click", async () => {
     pauseAuto();
-    console.log("[save clicked]", idHex);
 
     const ok = await saveNodeSettings(idHex);
-    console.log("[save result]", ok);
 
     if (ok) {
       await refreshMcnNodes();
@@ -2304,15 +2357,6 @@ body.querySelector("#lfSave")?.addEventListener("click", async () => {
   const zone  = body.querySelector("#lfZone").value.trim();
   const roleRaw = body.querySelector("#lfRole").value.trim();
   const role = roleRaw === "" ? null : Number(roleRaw);
-
-body.querySelector("#btnSaveNode")?.addEventListener("click", async () => {
-  pauseAuto();
-  const ok = await saveNodeSettings(idHex);
-  if (ok) {
-    await refreshMcnNodes();
-    await openNode(idHex, { silent: true });
-  }
-});
 
   msg.textContent = "Saving...";
   const res = await fetch(API + "/label/" + idHex, {
@@ -2380,7 +2424,9 @@ function startEvents() {
 }
 
 setInterval(() => {
-  if (typeof refreshMcnNodes === "function") refreshMcnNodes();
+  if (typeof refreshMcnNodes === "function") {
+    refreshMcnNodes().catch(err => console.warn("refreshMcnNodes error", err));
+  }
 }, 2500);
 
 document.getElementById("closeBtn").addEventListener("click", () => {
@@ -2483,6 +2529,14 @@ document.getElementById("subjectsPrevBtn")?.addEventListener("click", () => {
   }
 });
 
+document.getElementById("mesh_view_mode")?.addEventListener("change", (e) => {
+  pauseAuto();
+  MESH_VIEW_MODE = e.target.value || "directory";
+  renderMeshDirectory();
+  renderGpsMap();
+  renderMeshNodes();
+});
+
 document.getElementById("subjectsNextBtn")?.addEventListener("click", () => {
   SUBJECTS_PAGE++;
   renderSubjects();
@@ -2500,6 +2554,11 @@ function wireDrawerAutoPause() {
   drawer.addEventListener("touchstart", bump, { passive: true });
   drawer.addEventListener("keydown", bump);
   drawer.addEventListener("click", bump);
+}
+
+function syncMeshModeFromUI() {
+  const sel = document.getElementById("mesh_view_mode");
+  MESH_VIEW_MODE = sel?.value || "directory";
 }
 
 loadAll();
