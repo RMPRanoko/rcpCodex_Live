@@ -1067,22 +1067,35 @@ async function loadAll() {
   wireDrawerAutoPause();
   syncMeshModeFromUI();
 
-  const health = await fetch(API + "/health").then(r => r.json());
-  document.getElementById("status").textContent =
-    `OK • kam_count=${health.kam_count} • server_time=${tsToLocal(health.time)}`;
+  try {
+    const health = await fetch(API + "/health").then(r => r.json());
+    document.getElementById("status").textContent =
+      `OK • kam_count=${health.kam_count} • server_time=${tsToLocal(health.time)}`;
 
-  renderDeviceHealth(health);
-  
-  await refreshSubjects();
-  await refreshGraph();
-  await refreshMcnNodes();
-  await refreshMeshNodes();
-  await refreshObservedGraph();
-  await refreshRooms();
-  await refreshObservedStats();
+    renderDeviceHealth(health);
+  } catch (e) {
+    console.warn("initial health load failed", e);
+    document.getElementById("status").textContent = "Connection issue loading dashboard.";
+  }
+
+  await Promise.allSettled([
+    refreshSubjects(),
+    refreshGraph(),
+    refreshMcnNodes(),
+    refreshMeshNodes(),
+    refreshObservedGraph(),
+    refreshRooms(),
+    refreshObservedStats(),
+  ]);
 
   const pinned = getHashNode();
-  if (pinned) openNode(pinned);
+  if (pinned) {
+    try {
+      await openNode(pinned);
+    } catch (e) {
+      console.warn("initial openNode failed", e);
+    }
+  }
 
   startAutoRefresh();
 }
@@ -1100,7 +1113,6 @@ function startAutoRefresh() {
       await refreshMeshNodes();
       await refreshObservedGraph();
       if (typeof refreshMcnNodes === "function") await refreshMcnNodes();
-      if (typeof refreshMeshNodes === "function") await refreshMeshNodes();
 
       // Rooms
       if (typeof refreshRooms === "function") await refreshRooms();
@@ -1117,9 +1129,16 @@ function startAutoRefresh() {
 }
 
 async function refreshSubjects() {
-  const data = await fetch(API + "/subjects?limit=200&enrich=1").then(r => r.json());
-  SUBJECTS = data.items || [];
-  renderSubjects();
+  try {
+    const res = await fetch(API + "/subjects?limit=200&enrich=1");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const data = await res.json();
+    SUBJECTS = data.items || [];
+    renderSubjects();
+  } catch (e) {
+    console.warn("refreshSubjects failed", e);
+  }
 }
 
 let MCN_NODES = [];
@@ -1164,9 +1183,16 @@ function transportBadges(transports) {
 }
 
 async function refreshMcnNodes() {
-  const data = await fetch(API + "/mcn/nodes?limit=200").then(r => r.json());
-  MCN_NODES = data.items || [];
-  renderMcnNodes();
+  try {
+    const res = await fetch(API + "/mcn/nodes?limit=200");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const data = await res.json();
+    MCN_NODES = data.items || [];
+    renderMcnNodes();
+  } catch (e) {
+    console.warn("refreshMcnNodes failed", e);
+  }
 }
 
 function renderMeshDirectory() {
@@ -1299,19 +1325,26 @@ function renderMeshDirectory() {
 }
 
 async function refreshMeshNodes() {
-  syncMeshModeFromUI();
-  const params = new URLSearchParams();
-  params.set("fabric", MESH_FABRIC);
-  params.set("limit", "200");
+  try {
+    syncMeshModeFromUI();
+    const params = new URLSearchParams();
+    params.set("fabric", MESH_FABRIC);
+    params.set("limit", "200");
 
-  const data = await fetch(API + "/mesh/nodes?" + params.toString()).then(r => r.json());
-  MESH_NODES = data.items || [];
-  MESH_NOW = data.now || Math.floor(Date.now() / 1000);
+    const res = await fetch(API + "/mesh/nodes?" + params.toString());
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-  renderMeshDirectory();
-  renderMeshNodes();
-  renderGpsMap();
-  renderMcnNodes();
+    const data = await res.json();
+    MESH_NODES = data.items || [];
+    MESH_NOW = data.now || Math.floor(Date.now() / 1000);
+
+    renderMeshDirectory();
+    renderMeshNodes();
+    renderGpsMap();
+    renderMcnNodes();
+  } catch (e) {
+    console.warn("refreshMeshNodes failed", e);
+  }
 }
 
 function isTrustedNode(n) {
@@ -1505,12 +1538,19 @@ async function refreshObservedGraph() {
 }
 
 async function refreshObservedStats() {
-  const data = await fetch(API + "/observed/stats?limit=50000").then(r => r.json());
-  const map = {};
-  for (const it of (data.items || [])) {
-    map[it.id] = { deg: Number(it.deg||0), last_ts: Number(it.last_ts||0) };
+  try {
+    const res = await fetch(API + "/observed/stats?limit=50000");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const data = await res.json();
+    const map = {};
+    for (const it of (data.items || [])) {
+      map[it.id] = { deg: Number(it.deg || 0), last_ts: Number(it.last_ts || 0) };
+    }
+    OBS_STATS = map;
+  } catch (e) {
+    console.warn("refreshObservedStats failed", e);
   }
-  OBS_STATS = map;
 }
 
 async function openDmForMeshtastic(nodeNumStr) {
@@ -1754,37 +1794,44 @@ function renderSubjects() {
 }
 
 async function refreshGraph() {
-  const data = await fetch(API + "/graph?limit=2000").then(r => r.json()).catch(() => ({ edges: [] }));
-  const edges = data.edges || [];
+  try {
+    const res = await fetch(API + "/graph?limit=2000");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-  const tbody = document.querySelector("#edges tbody");
-  tbody.innerHTML = "";
+    const data = await res.json();
+    const edges = data.edges || [];
 
-  if (!edges.length) {
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="4" class="muted" style="padding:10px;">
-          No trust graph edges yet. This section will populate as assertions and trust relationships are observed.
-        </td>
-      </tr>
-    `;
-    return;
+    const tbody = document.querySelector("#edges tbody");
+    tbody.innerHTML = "";
+
+    if (!edges.length) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="4" class="muted" style="padding:10px;">
+            No trust graph edges yet. This section will populate as assertions and trust relationships are observed.
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    for (const e of edges.slice(0, 80)) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td class="mono link" data-node="${e.from}" title="${e.from}">${short(e.from)}</td>
+        <td class="mono link" data-node="${e.to}" title="${e.to}">${short(e.to)}</td>
+        <td>${e.weight}</td>
+        <td>${tsToLocal(e.last_ts)}</td>
+      `;
+      tbody.appendChild(tr);
+    }
+
+    tbody.querySelectorAll("[data-node]").forEach(el => {
+      el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
+    });
+  } catch (e) {
+    console.warn("refreshGraph failed", e);
   }
-
-  for (const e of edges.slice(0, 80)) {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td class="mono link" data-node="${e.from}" title="${e.from}">${short(e.from)}</td>
-      <td class="mono link" data-node="${e.to}" title="${e.to}">${short(e.to)}</td>
-      <td>${e.weight}</td>
-      <td>${tsToLocal(e.last_ts)}</td>
-    `;
-    tbody.appendChild(tr);
-  }
-
-  tbody.querySelectorAll("[data-node]").forEach(el => {
-    el.addEventListener("click", () => openNode(el.getAttribute("data-node")));
-  });
 }
 
 async function ensureRoom(room_id, name, routes) {

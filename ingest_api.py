@@ -412,7 +412,6 @@ def get_radio_health_snapshot(db):
         radio["usb_connected"] = False
         network["online"] = False
         network["status"] = transport_status.title() if transport_status else "No telemetry"
-    print("health radio:", radio, "network:", network)
     return {"radio": radio, "network": network}
 
 @app.get("/health")
