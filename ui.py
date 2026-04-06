@@ -72,7 +72,7 @@ UI_HTML = r"""<!doctype html>
   <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
     <div>
       <div style="font-size:14px; font-weight:600;">USB / Radio Health</div>
-      <div class="muted" style="font-size:12px;">Local device, transport, and radio telemetry</div>
+      <div class="muted" style="font-size:12px;">Local radio health and recent telemetry freshness</div>
     </div>
     <div class="muted" id="deviceHealthUpdated" style="font-size:12px;">Waiting for data…</div>
   </div>
@@ -87,11 +87,11 @@ UI_HTML = r"""<!doctype html>
       <div id="dh_battery" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">TX / RX (if available)</div>
+      <div class="muted" style="font-size:11px;">Packet Counters</div>
       <div id="dh_txrx" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Network</div>
+      <div class="muted" style="font-size:11px;">Network State</div>
       <div id="dh_network" style="margin-top:4px; font-weight:600;">—</div>
     </div>
 
@@ -108,7 +108,7 @@ UI_HTML = r"""<!doctype html>
       <div id="dh_signal" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Last Packet</div>
+      <div class="muted" style="font-size:11px;">Last Activity</div>
       <div id="dh_lastpkt" style="margin-top:4px; font-weight:600;">—</div>
     </div>
   </div>
@@ -400,7 +400,7 @@ function fmtDbPair(rssi, snr) {
   const parts = [];
   if (Number.isFinite(rr) && rr < 0) parts.push(`RSSI ${rr}`);
   if (Number.isFinite(ss) && Math.abs(ss) > 0.01) parts.push(`SNR ${ss}`);
-  return parts.length ? parts.join(" • ") : "—";
+  return parts.length ? parts.join(" • ") : "Unavailable";
 }
 
 function tsToLocal(sec) {
@@ -1020,7 +1020,7 @@ function renderDeviceHealth(health) {
   const batt = Number(radio?.battery_percent);
   setText(
     "dh_battery",
-    Number.isFinite(batt) && batt > 0 ? `${batt}%` : (radio?.battery_text || "—")
+    Number.isFinite(batt) && batt > 0 ? `${batt}%` : (radio?.battery_text || "Unavailable")
   );
 
   const hasTxRx = Number.isFinite(tx) || Number.isFinite(rx);
@@ -1070,7 +1070,7 @@ async function loadAll() {
   try {
     const health = await fetch(API + "/health").then(r => r.json());
     document.getElementById("status").textContent =
-      `OK • kam_count=${health.kam_count} • server_time=${tsToLocal(health.time)}`;
+      `OK • KAMs ${health.kam_count} • Server ${tsToLocal(health.time)}`;
 
     renderDeviceHealth(health);
   } catch (e) {
@@ -1294,7 +1294,7 @@ function renderMeshDirectory() {
       } else if (updated) {
         stateLabel = "known";
         stateClass = "EXP";
-        subline = `known in directory • updated ${ago(updated, nowSec)} • hops=${String(hops)}`;
+        subline = `Directory record • updated ${ago(updated, nowSec)} • hops=${String(hops)}`;
       }
     }
 
