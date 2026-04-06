@@ -1,0 +1,36 @@
+
+services:
+  mcn-app:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+    container_name: mcn-app
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+    environment:
+      MCN_DB_PATH: /data/mcn.db
+    volumes:
+      - ./data:/data
+
+  mcn-meshtastic-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    container_name: mcn-meshtastic-agent
+    restart: unless-stopped
+    depends_on:
+      - mcn-app
+    environment:
+      MCN_API: http://mcn-app:8788
+      MCN_ROOM_ID: ops
+      MCN_MESH_CHAN: 0
+      MCN_MESH_PORT: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+      MCN_RECONNECT_SEC: 2.5
+      MCN_HTTP_TIMEOUT: 10.0
+      MCN_DIR_EVERY: 15
+      MCN_TELEMETRY_EVERY: 15
+    devices:
+      - "/dev/ttyUSB0:/dev/ttyUSB0"
+    volumes:
+      - /dev/serial/by-id:/dev/serial/by-id:ro

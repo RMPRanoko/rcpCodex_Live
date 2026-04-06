@@ -6,7 +6,8 @@ import asyncio
 
 from typing import Optional
 from pydantic import BaseModel
-
+import sqlite3
+import os
 import cbor2
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -33,6 +34,9 @@ from mcn_schema import (
     upsert_transport_last,
 )
 from rooms_schema import ensure_rooms_schema
+from threading import Lock
+
+DB_WRITE_LOCK = Lock()
 
 EVENTS = deque(maxlen=2000)
 EVENT_WAITERS = set()
@@ -41,7 +45,7 @@ EVENT_LOCK = asyncio.Lock()
 app = FastAPI(title="MCN Control Plane", version="0.1")
 
 # DB files (we are using ONE database file)
-DB_PATH = "mcn.db"
+DB_PATH = os.environ.get("MCN_DB_PATH", "mcn.db")
 
 keyring_store = KeyringStore(DB_PATH)
 def ensure_labels_db():
@@ -1103,7 +1107,6 @@ def ingest_message(body: IngestMsgIn):
 
     # ---- Optional: normalize inbound DM rooms ----
     if fabric == "meshtastic":
-        # If this looks like a DM room or selector
         if rid.startswith("dm_mt_") or (body.dst or "").startswith("dm:"):
             try:
                 if body.src and body.src.startswith("mt:"):
@@ -1112,63 +1115,75 @@ def ingest_message(body: IngestMsgIn):
             except Exception:
                 pass
 
-    # ---- Ensure room exists (fix FK crash) ----
     default_name = None
     if rid.startswith("dm_mt_"):
         default_name = f"DM: {body.src or rid}"
 
-    ensure_room_exists(keyring_store.db, rid, name=default_name, vis="private")
-
-    # If we learned a better name, upgrade DM room name
-    if rid.startswith("dm_mt_"):
-        try:
-            meta = body.meta or {}
-            nick = (meta.get("shortName") or meta.get("longName") or "").strip()
-            if nick:
-                nowi = int(time.time())
-                keyring_store.db.execute(
-                    "UPDATE mcn_room SET name=?, updated_ts=? WHERE room_id=?",
-                    (f"DM: {nick}", nowi, rid)
-                )
-        except Exception:
-            pass
-
-    # ---- Ensure DM route exists (so reply works) ----
-    if rid.startswith("dm_mt_"):
-        try:
-            node_num = int(rid.split("_", 2)[2])
-        except Exception:
-            node_num = None
-
-        if node_num:
-            ensure_room_route(
-                keyring_store.db,
-                rid,
-                fabric="meshtastic",
-                selector=f"dm:{node_num}",
-                meta={}
-            )
-
-    # ---- NOW insert message ----
     msg_id = make_msg_id(fabric, body.src, now, text)
 
-    keyring_store.db.execute("""
-      INSERT OR REPLACE INTO mcn_message
-        (msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
-      VALUES(?,?,?,?,?,?,?,?,?)
-    """, (
-        msg_id,
-        rid,
-        fabric,
-        body.src,
-        body.dst,
-        now,
-        "text",
-        text,
-        _j(body.meta)
-    ))
+    try:
+        with DB_WRITE_LOCK:
+            # ---- Ensure room exists ----
+            ensure_room_exists(keyring_store.db, rid, name=default_name, vis="private")
 
-    keyring_store.db.commit()
+            # If we learned a better name, upgrade DM room name
+            if rid.startswith("dm_mt_"):
+                try:
+                    meta = body.meta or {}
+                    nick = (meta.get("shortName") or meta.get("longName") or "").strip()
+                    if nick:
+                        nowi = int(time.time())
+                        keyring_store.db.execute(
+                            "UPDATE mcn_room SET name=?, updated_ts=? WHERE room_id=?",
+                            (f"DM: {nick}", nowi, rid)
+                        )
+                except Exception:
+                    pass
+
+            # ---- Ensure DM route exists (so reply works) ----
+            if rid.startswith("dm_mt_"):
+                try:
+                    node_num = int(rid.split("_", 2)[2])
+                except Exception:
+                    node_num = None
+
+                if node_num:
+                    ensure_room_route(
+                        keyring_store.db,
+                        rid,
+                        fabric="meshtastic",
+                        selector=f"dm:{node_num}",
+                        meta={}
+                    )
+
+            # ---- Insert message ----
+            keyring_store.db.execute("""
+              INSERT OR REPLACE INTO mcn_message
+                (msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
+              VALUES(?,?,?,?,?,?,?,?,?)
+            """, (
+                msg_id,
+                rid,
+                fabric,
+                body.src,
+                body.dst,
+                now,
+                "text",
+                text,
+                _j(body.meta)
+            ))
+
+            keyring_store.db.commit()
+
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+        return JSONResponse(
+            {"ok": False, "error": f"sqlite_operational_error: {e}"},
+            status_code=503,
+        )
 
     emit({
         "type": "MSG",
@@ -1190,7 +1205,6 @@ class TxEnqueueIn(BaseModel):
     dst: Optional[str] = None
     text: str
     meta: Optional[dict] = None
-
 @app.post("/admin/tx")
 def tx_enqueue(body: TxEnqueueIn):
     now = _now()
@@ -1199,12 +1213,25 @@ def tx_enqueue(body: TxEnqueueIn):
     if not fabric or not text:
         return JSONResponse({"ok": False, "error": "fabric_and_text_required"}, status_code=400)
 
-    keyring_store.db.execute("""
-      INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, dst, body, meta_json, status)
-      VALUES(?,?,?,?,?,?,?, 'queued')
-    """, (now, fabric, body.room_id, body.selector, body.dst, text, _j(body.meta)))
+    try:
+        with DB_WRITE_LOCK:
+            keyring_store.db.execute("""
+              INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, dst, body, meta_json, status)
+              VALUES(?,?,?,?,?,?,?, 'queued')
+            """, (now, fabric, body.room_id, body.selector, body.dst, text, _j(body.meta)))
 
-    keyring_store.db.commit()
+            keyring_store.db.commit()
+
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+        return JSONResponse(
+            {"ok": False, "error": f"sqlite_operational_error: {e}"},
+            status_code=503,
+        )
+
     return {"ok": True}
 
 @app.get("/admin/tx/next")
@@ -1212,25 +1239,37 @@ def tx_next(fabric: str = "meshtastic"):
     now = _now()
     fabric = (fabric or "").strip().lower()
 
-    row = keyring_store.db.execute("""
-      SELECT job_id, fabric, room_id, selector, dst, body, meta_json, created_ts
-      FROM mcn_tx_job
-      WHERE status='queued' AND lower(fabric)=?
-      ORDER BY created_ts ASC
-      LIMIT 1
-    """, (fabric,)).fetchone()
+    try:
+        with DB_WRITE_LOCK:
+            row = keyring_store.db.execute("""
+              SELECT job_id, fabric, room_id, selector, dst, body, meta_json, created_ts
+              FROM mcn_tx_job
+              WHERE status='queued' AND lower(fabric)=?
+              ORDER BY created_ts ASC
+              LIMIT 1
+            """, (fabric,)).fetchone()
 
-    if not row:
-        return {"ok": True, "job": None}
+            if not row:
+                return {"ok": True, "job": None}
 
-    job_id, fabric, room_id, selector, dst, body, meta_json, created_ts = row
+            job_id, fabric, room_id, selector, dst, body_text, meta_json, created_ts = row
 
-    # claim it
-    keyring_store.db.execute("""
-      UPDATE mcn_tx_job SET status='claimed', claimed_ts=?
-      WHERE job_id=? AND status='queued'
-    """, (now, job_id))
-    keyring_store.db.commit()
+            # claim it
+            keyring_store.db.execute("""
+              UPDATE mcn_tx_job SET status='claimed', claimed_ts=?
+              WHERE job_id=? AND status='queued'
+            """, (now, job_id))
+            keyring_store.db.commit()
+
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+        return JSONResponse(
+            {"ok": False, "error": f"sqlite_operational_error: {e}"},
+            status_code=503,
+        )
 
     return {
         "ok": True,
@@ -1240,7 +1279,7 @@ def tx_next(fabric: str = "meshtastic"):
             "room_id": room_id,
             "selector": selector,
             "dst": dst,
-            "text": body,
+            "text": body_text,
             "meta": json.loads(meta_json or "{}"),
             "created_ts": int(created_ts),
         }
@@ -1249,25 +1288,36 @@ def tx_next(fabric: str = "meshtastic"):
 class TxAckIn(BaseModel):
     ok: bool = True
     error: Optional[str] = None
-
 @app.post("/admin/tx/{job_id}/ack")
 def tx_ack(job_id: int, body: TxAckIn):
     now = _now()
-    if body.ok:
-        keyring_store.db.execute("""
-          UPDATE mcn_tx_job SET status='done', done_ts=?, error=NULL
-          WHERE job_id=?
-        """, (now, int(job_id)))
-    else:
-        keyring_store.db.execute("""
-          UPDATE mcn_tx_job SET status='error', done_ts=?, error=?
-          WHERE job_id=?
-        """, (now, body.error or "send_failed", int(job_id)))
 
-    keyring_store.db.commit()
+    try:
+        with DB_WRITE_LOCK:
+            if body.ok:
+                keyring_store.db.execute("""
+                  UPDATE mcn_tx_job SET status='done', done_ts=?, error=NULL
+                  WHERE job_id=?
+                """, (now, int(job_id)))
+            else:
+                keyring_store.db.execute("""
+                  UPDATE mcn_tx_job SET status='error', done_ts=?, error=?
+                  WHERE job_id=?
+                """, (now, body.error or "send_failed", int(job_id)))
+
+            keyring_store.db.commit()
+
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+        return JSONResponse(
+            {"ok": False, "error": f"sqlite_operational_error: {e}"},
+            status_code=503,
+        )
+
     return {"ok": True}
-
-from typing import Optional
 
 class TransportIn(BaseModel):
     transport: str
@@ -1276,7 +1326,6 @@ class TransportIn(BaseModel):
     latency_ms: Optional[int] = None
     hop_count: Optional[int] = None
     meta: Optional[dict] = None
-
 @app.post("/admin/node/{sub_hex}/transport")
 def set_transport(sub_hex: str, body: TransportIn):
     try:
@@ -1285,22 +1334,44 @@ def set_transport(sub_hex: str, body: TransportIn):
         return JSONResponse({"ok": False, "error": "bad_hex"}, status_code=400)
 
     now_ts = int(time.time())
-    upsert_node_seen(keyring_store.db, sub, now_ts, state="online")
-    upsert_transport_last(
-        keyring_store.db,
-        sub,
-        transport=body.transport,
-        status=body.status,
-        now_ts=now_ts,
-        quality=body.quality,
-        latency_ms=body.latency_ms,
-        hop_count=body.hop_count,
-        meta=body.meta,
-        source="operator",
-    )
-    add_event(keyring_store.db, sub, "transport_set", f"Transport {body.transport} => {body.status}", now_ts, actor_type="operator")
-    keyring_store.db.commit()
-    return {"ok": True}
+
+    try:
+        with DB_WRITE_LOCK:
+            upsert_node_seen(keyring_store.db, sub, now_ts, state="online")
+            upsert_transport_last(
+                keyring_store.db,
+                sub,
+                transport=body.transport,
+                status=body.status,
+                now_ts=now_ts,
+                quality=body.quality,
+                latency_ms=body.latency_ms,
+                hop_count=body.hop_count,
+                meta=body.meta,
+                source="operator",
+            )
+            add_event(
+                keyring_store.db,
+                sub,
+                "transport_set",
+                f"Transport {body.transport} => {body.status}",
+                now_ts,
+                actor_type="operator",
+            )
+            keyring_store.db.commit()
+
+        return {"ok": True}
+
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+
+        return JSONResponse(
+            {"ok": False, "error": f"sqlite_operational_error: {e}"},
+            status_code=503,
+        )
 
 @app.post("/admin/sweep_offline")
 def sweep_offline(ttl_sec: int = 300, degrade_sec: int = 60):
@@ -1308,28 +1379,41 @@ def sweep_offline(ttl_sec: int = 300, degrade_sec: int = 60):
     ttl_sec = max(30, min(int(ttl_sec), 86400))
     degrade_sec = max(15, min(int(degrade_sec), ttl_sec))
 
-    # mark offline
-    keyring_store.db.execute("""
-      UPDATE mcn_node
-      SET last_state='offline', updated_ts=?
-      WHERE last_seen_ts IS NOT NULL
-        AND (? - last_seen_ts) > ?
-        AND last_state != 'offline'
-    """, (now, now, ttl_sec))
+    try:
+        with DB_WRITE_LOCK:
+            # mark offline
+            keyring_store.db.execute("""
+              UPDATE mcn_node
+              SET last_state='offline', updated_ts=?
+              WHERE last_seen_ts IS NOT NULL
+                AND (? - last_seen_ts) > ?
+                AND last_state != 'offline'
+            """, (now, now, ttl_sec))
 
-    # mark degraded (still recent-ish but no transport up maybe)
-    keyring_store.db.execute("""
-      UPDATE mcn_node
-      SET last_state='degraded', updated_ts=?
-      WHERE last_seen_ts IS NOT NULL
-        AND (? - last_seen_ts) > ?
-        AND (? - last_seen_ts) <= ?
-        AND last_state NOT IN ('offline','degraded')
-    """, (now, now, degrade_sec, now, ttl_sec))
+            # mark degraded
+            keyring_store.db.execute("""
+              UPDATE mcn_node
+              SET last_state='degraded', updated_ts=?
+              WHERE last_seen_ts IS NOT NULL
+                AND (? - last_seen_ts) > ?
+                AND (? - last_seen_ts) <= ?
+                AND last_state NOT IN ('offline','degraded')
+            """, (now, now, degrade_sec, now, ttl_sec))
 
-    keyring_store.db.commit()
-    return {"ok": True, "now": now, "ttl_sec": ttl_sec, "degrade_sec": degrade_sec}
+            keyring_store.db.commit()
 
+        return {"ok": True, "now": now, "ttl_sec": ttl_sec, "degrade_sec": degrade_sec}
+
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+
+        return JSONResponse(
+            {"ok": False, "error": f"sqlite_operational_error: {e}"},
+            status_code=503,
+        )   
 from pydantic import BaseModel
 from typing import Optional
 import hashlib
@@ -1830,34 +1914,53 @@ def room_send(room_id: str, body: RoomSendIn):
     else:
         routes = _room_routes(room_id)
 
-    # Self-heal ops ONLY if there are no configured routes
-    if not routes and room_id == "ops":
-        ensure_room_route(keyring_store.db, "ops", "meshtastic", "chan:0", meta={"auto": True}, enabled=1)
-        keyring_store.db.commit()
-        routes = _room_routes("ops")
+    try:
+        with DB_WRITE_LOCK:
+            # Self-heal ops ONLY if there are no configured routes
+            if not routes and room_id == "ops":
+                ensure_room_route(keyring_store.db, "ops", "meshtastic", "chan:0", meta={"auto": True}, enabled=1)
+                keyring_store.db.commit()
+                routes = _room_routes("ops")
 
-    if not routes:
-        routes = [{"fabric": "local", "selector": "room", "meta": {"note": "no_routes_configured"}}]
+            if not routes:
+                routes = [{"fabric": "local", "selector": "room", "meta": {"note": "no_routes_configured"}}]
 
-    fabric0 = routes[0]["fabric"]
-    msg_id = make_msg_id(fabric0, src="operator", ts=now, body=text)
+            fabric0 = routes[0]["fabric"]
+            msg_id = make_msg_id(fabric0, src="operator", ts=now, body=text)
 
-    # enqueue tx jobs
-    for r in routes:
-        if (r.get("fabric") or "").lower() == "meshtastic":
+            # enqueue tx jobs
+            for r in routes:
+                if (r.get("fabric") or "").lower() == "meshtastic":
+                    keyring_store.db.execute("""
+                      INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, body, meta_json, status)
+                      VALUES(?,?,?,?,?,?, 'queued')
+                    """, (now, "meshtastic", room_id, r.get("selector"), text, _j({"routes": routes})))
+
             keyring_store.db.execute("""
-              INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, body, meta_json, status)
-              VALUES(?,?,?,?,?,?, 'queued')
-            """, (now, "meshtastic", room_id, r.get("selector"), text, _j({"routes": routes})))
+              INSERT OR REPLACE INTO mcn_message(msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
+              VALUES(?,?,?,?,?,?,?,?,?)
+            """, (msg_id, room_id, fabric0, "operator", routes[0]["selector"], now, "text", text, _j({"routes": routes})))
 
-    keyring_store.db.execute("""
-      INSERT OR REPLACE INTO mcn_message(msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
-      VALUES(?,?,?,?,?,?,?,?,?)
-    """, (msg_id, room_id, fabric0, "operator", routes[0]["selector"], now, "text", text, _j({"routes": routes})))
+            add_event(
+                keyring_store.db,
+                None,
+                "room_send",
+                f"Sent to room {room_id}",
+                now,
+                actor_type="operator",
+                details={"room_id": room_id, "routes": routes}
+            )
+            keyring_store.db.commit()
 
-    add_event(keyring_store.db, None, "room_send", f"Sent to room {room_id}", now, actor_type="operator",
-              details={"room_id": room_id, "routes": routes})
-    keyring_store.db.commit()
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+        return JSONResponse(
+            {"ok": False, "error": f"sqlite_operational_error: {e}"},
+            status_code=503,
+        )
 
     emit({
         "type": "MSG",
