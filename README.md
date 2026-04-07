@@ -196,11 +196,3 @@ Docker + Docker Compose plugin
 Meshtastic USB radio
 self-hosted local deployment
 Support and future roadmap
-
-A formal product roadmap is planned next, including:
-
-self-hosted packaging improvements
-Windows installer track
-hosted instance architecture
-multi-fabric expansion
-productization milestones
