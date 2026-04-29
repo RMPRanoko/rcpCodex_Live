@@ -27,8 +27,8 @@ from collections import deque
 from rooms_schema import ensure_meshtastic_schema
 from rooms_schema import upsert_mesh_node
 
-from mcn_schema import (
-    ensure_mcn_schema,
+from rcp_schema import (
+    ensure_rcp_schema,
     upsert_node_seen,
     add_event,
     upsert_transport_last,
@@ -42,10 +42,10 @@ EVENTS = deque(maxlen=2000)
 EVENT_WAITERS = set()
 EVENT_LOCK = asyncio.Lock()
 
-app = FastAPI(title="MCN Control Plane", version="0.1")
+app = FastAPI(title="RCP Control Plane", version="0.1")
 
 # DB files (we are using ONE database file)
-DB_PATH = os.environ.get("MCN_DB_PATH", "mcn.db")
+DB_PATH = os.environ.get("RCP_DB_PATH", "rcp.db")
 
 keyring_store = KeyringStore(DB_PATH)
 def ensure_labels_db():
@@ -62,7 +62,7 @@ def ensure_labels_db():
     keyring_store.db.commit()
 
 ensure_labels_db()
-ensure_mcn_schema(keyring_store.db)
+ensure_rcp_schema(keyring_store.db)
 ensure_rooms_schema(keyring_store.db)
 ensure_meshtastic_schema(keyring_store.db)
 tam_store = TAMStoreSQLite(DB_PATH)
@@ -91,7 +91,7 @@ def get_transport_summary(db, node_ids: list[bytes]):
     qmarks = ",".join("?" for _ in node_ids)
     rows = db.execute(f"""
       SELECT node_id, transport, status, source
-      FROM mcn_transport_last
+      FROM rcp_transport_last
       WHERE node_id IN ({qmarks})
     """, node_ids).fetchall()
 
@@ -148,7 +148,7 @@ def get_radio_health_snapshot(db):
 
     mesh_row = db.execute("""
       SELECT node_num, node_id, short_name, long_name, last_heard_ts, snr, rssi, updated_ts
-      FROM mcn_mesh_node
+      FROM rcp_mesh_node
       WHERE lower(fabric)='meshtastic'
       ORDER BY COALESCE(last_heard_ts, 0) DESC, updated_ts DESC
       LIMIT 1
@@ -156,7 +156,7 @@ def get_radio_health_snapshot(db):
 
     transport_rows = db.execute("""
         SELECT node_id, transport, status, source, last_seen_ts, meta_json
-        FROM mcn_transport_last
+        FROM rcp_transport_last
         WHERE lower(transport)='meshtastic'
         ORDER BY COALESCE(last_seen_ts, 0) DESC
         LIMIT 12
@@ -337,7 +337,7 @@ def get_radio_health_snapshot(db):
     if lookup_node_id:
         anchored_mesh_row = db.execute("""
             SELECT node_num, node_id, short_name, long_name, last_heard_ts, snr, rssi, updated_ts
-            FROM mcn_mesh_node
+            FROM rcp_mesh_node
             WHERE lower(node_id)=lower(?)
             ORDER BY COALESCE(last_heard_ts, 0) DESC, updated_ts DESC
             LIMIT 1
@@ -807,15 +807,15 @@ def node(id_hex: str, limit: int = 200):
         if ovr.get("role") is not None:
             eff["role"] = ovr["role"]
 
-    # MCN spine: node + transports + events
+    # RCP spine: node + transports + events
     mrow = keyring_store.db.execute("""
         SELECT first_seen_ts, last_seen_ts, last_state, pinned, trust_tier, owner_type, tags_json, notes
-        FROM mcn_node WHERE node_id = ?;
+        FROM rcp_node WHERE node_id = ?;
     """, (kid,)).fetchone()
 
-    mcn_node = None
+    rcp_node = None
     if mrow:
-        mcn_node = {
+        rcp_node = {
             "first_seen_ts": mrow[0],
             "last_seen_ts": mrow[1],
             "last_state": mrow[2],
@@ -828,7 +828,7 @@ def node(id_hex: str, limit: int = 200):
 
     trows = keyring_store.db.execute("""
         SELECT transport, status, quality, latency_ms, hop_count, last_seen_ts, meta_json
-        FROM mcn_transport_last
+        FROM rcp_transport_last
         WHERE node_id = ?
         ORDER BY transport ASC;
     """, (kid,)).fetchall()
@@ -846,7 +846,7 @@ def node(id_hex: str, limit: int = 200):
     # Observed neighbors (peer-to-peer) from reticulum adjacency
     obs_rows = keyring_store.db.execute("""
         SELECT b_node_id, last_seen_ts, COALESCE(hops, 0)
-        FROM mcn_rns_adj
+        FROM rcp_rns_adj
         WHERE a_node_id=?
         ORDER BY last_seen_ts DESC
         LIMIT 50
@@ -860,7 +860,7 @@ def node(id_hex: str, limit: int = 200):
 
     erows = keyring_store.db.execute("""
         SELECT event_type, severity, at_ts, actor_type, summary, details_json
-        FROM mcn_event
+        FROM rcp_event
         WHERE node_id = ?
         ORDER BY at_ts DESC
         LIMIT 50;
@@ -885,8 +885,8 @@ def node(id_hex: str, limit: int = 200):
         "trust": services,
         "tams_about": about,
         "tams_issued": issued,
-        "mcn": {"node": mcn_node, "transports": transports, "events": events},
-        "health": derive_health(mcn_node, transports, nowi),
+        "rcp": {"node": rcp_node, "transports": transports, "events": events},
+        "health": derive_health(rcp_node, transports, nowi),
         "observed": {"neighbors": observed_neighbors},
     }
 
@@ -943,7 +943,7 @@ def graph_observed(limit: int = 5000, undirected: int = 1):
       SELECT a_node_id, b_node_id, last_seen_ts,
              COALESCE(quality, 0) as quality,
              COALESCE(hops, 0)    as hops
-      FROM mcn_rns_adj
+      FROM rcp_rns_adj
       ORDER BY last_seen_ts DESC
       LIMIT ?
     """, (limit,)).fetchall()
@@ -1071,22 +1071,22 @@ def ensure_room_exists(db, room_id: str, *, name: str | None = None, vis: str = 
         return
 
     # If already exists, just bump updated_ts
-    row = db.execute("SELECT room_id FROM mcn_room WHERE room_id=?", (rid,)).fetchone()
+    row = db.execute("SELECT room_id FROM rcp_room WHERE room_id=?", (rid,)).fetchone()
     if row:
-        db.execute("UPDATE mcn_room SET updated_ts=? WHERE room_id=?", (now, rid))
+        db.execute("UPDATE rcp_room SET updated_ts=? WHERE room_id=?", (now, rid))
         return
 
     # Create minimal room
     rname = (name or rid).strip()[:80]
     db.execute("""
-      INSERT INTO mcn_room (room_id, name, vis, policy_json, created_ts, updated_ts)
+      INSERT INTO rcp_room (room_id, name, vis, policy_json, created_ts, updated_ts)
       VALUES (?, ?, ?, ?, ?, ?)
     """, (rid, rname, vis, "{}", now, now))
 
 def ensure_room_route(db, room_id: str, fabric: str, selector: str, meta: dict | None = None, enabled: int = 1):
     now = int(time.time())
     db.execute("""
-      INSERT OR IGNORE INTO mcn_room_route
+      INSERT OR IGNORE INTO rcp_room_route
         (room_id, fabric, selector, meta_json, enabled, updated_ts)
       VALUES (?,?,?,?,?,?)
     """, (room_id, fabric, selector, _j(meta or {}), int(enabled), now))
@@ -1134,7 +1134,7 @@ def ingest_message(body: IngestMsgIn):
                     if nick:
                         nowi = int(time.time())
                         keyring_store.db.execute(
-                            "UPDATE mcn_room SET name=?, updated_ts=? WHERE room_id=?",
+                            "UPDATE rcp_room SET name=?, updated_ts=? WHERE room_id=?",
                             (f"DM: {nick}", nowi, rid)
                         )
                 except Exception:
@@ -1158,7 +1158,7 @@ def ingest_message(body: IngestMsgIn):
 
             # ---- Insert message ----
             keyring_store.db.execute("""
-              INSERT OR REPLACE INTO mcn_message
+              INSERT OR REPLACE INTO rcp_message
                 (msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
               VALUES(?,?,?,?,?,?,?,?,?)
             """, (
@@ -1216,7 +1216,7 @@ def tx_enqueue(body: TxEnqueueIn):
     try:
         with DB_WRITE_LOCK:
             keyring_store.db.execute("""
-              INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, dst, body, meta_json, status)
+              INSERT INTO rcp_tx_job(created_ts, fabric, room_id, selector, dst, body, meta_json, status)
               VALUES(?,?,?,?,?,?,?, 'queued')
             """, (now, fabric, body.room_id, body.selector, body.dst, text, _j(body.meta)))
 
@@ -1243,7 +1243,7 @@ def tx_next(fabric: str = "meshtastic"):
         with DB_WRITE_LOCK:
             row = keyring_store.db.execute("""
               SELECT job_id, fabric, room_id, selector, dst, body, meta_json, created_ts
-              FROM mcn_tx_job
+              FROM rcp_tx_job
               WHERE status='queued' AND lower(fabric)=?
               ORDER BY created_ts ASC
               LIMIT 1
@@ -1256,7 +1256,7 @@ def tx_next(fabric: str = "meshtastic"):
 
             # claim it
             keyring_store.db.execute("""
-              UPDATE mcn_tx_job SET status='claimed', claimed_ts=?
+              UPDATE rcp_tx_job SET status='claimed', claimed_ts=?
               WHERE job_id=? AND status='queued'
             """, (now, job_id))
             keyring_store.db.commit()
@@ -1296,12 +1296,12 @@ def tx_ack(job_id: int, body: TxAckIn):
         with DB_WRITE_LOCK:
             if body.ok:
                 keyring_store.db.execute("""
-                  UPDATE mcn_tx_job SET status='done', done_ts=?, error=NULL
+                  UPDATE rcp_tx_job SET status='done', done_ts=?, error=NULL
                   WHERE job_id=?
                 """, (now, int(job_id)))
             else:
                 keyring_store.db.execute("""
-                  UPDATE mcn_tx_job SET status='error', done_ts=?, error=?
+                  UPDATE rcp_tx_job SET status='error', done_ts=?, error=?
                   WHERE job_id=?
                 """, (now, body.error or "send_failed", int(job_id)))
 
@@ -1383,7 +1383,7 @@ def sweep_offline(ttl_sec: int = 300, degrade_sec: int = 60):
         with DB_WRITE_LOCK:
             # mark offline
             keyring_store.db.execute("""
-              UPDATE mcn_node
+              UPDATE rcp_node
               SET last_state='offline', updated_ts=?
               WHERE last_seen_ts IS NOT NULL
                 AND (? - last_seen_ts) > ?
@@ -1392,7 +1392,7 @@ def sweep_offline(ttl_sec: int = 300, degrade_sec: int = 60):
 
             # mark degraded
             keyring_store.db.execute("""
-              UPDATE mcn_node
+              UPDATE rcp_node
               SET last_state='degraded', updated_ts=?
               WHERE last_seen_ts IS NOT NULL
                 AND (? - last_seen_ts) > ?
@@ -1472,8 +1472,8 @@ def meshtastic_gateway(body: MeshGatewayIn):
 
     keyring_store.db.commit()
 
-    # Return the MCN node hex so you can debug quickly
-    return {"ok": True, "src": src, "mcn_node_id": nid.hex()}
+    # Return the RCP node hex so you can debug quickly
+    return {"ok": True, "src": src, "rcp_node_id": nid.hex()}
 
 @app.delete("/rooms/{room_id}")
 def room_delete(room_id: str):
@@ -1482,9 +1482,9 @@ def room_delete(room_id: str):
         return JSONResponse({"ok": False, "error": "bad_room_id"}, status_code=400)
 
     # delete messages first (if no FK cascade)
-    keyring_store.db.execute("DELETE FROM mcn_message WHERE room_id=?", (room_id,))
-    keyring_store.db.execute("DELETE FROM mcn_room_route WHERE room_id=?", (room_id,))
-    keyring_store.db.execute("DELETE FROM mcn_room WHERE room_id=?", (room_id,))
+    keyring_store.db.execute("DELETE FROM rcp_message WHERE room_id=?", (room_id,))
+    keyring_store.db.execute("DELETE FROM rcp_room_route WHERE room_id=?", (room_id,))
+    keyring_store.db.execute("DELETE FROM rcp_room WHERE room_id=?", (room_id,))
     keyring_store.db.commit()
 
     emit({"type":"ROOM_DEL", "room_id": room_id, "ts": int(time.time())})
@@ -1584,14 +1584,14 @@ def node_graph(id_hex: str, limit: int = 5000):
         "neighbor_transports": neighbor_transports,
     }
 
-@app.get("/mcn/nodes")
-def mcn_nodes(limit: int = 200):
+@app.get("/rcp/nodes")
+def rcp_nodes(limit: int = 200):
     limit = max(1, min(int(limit), 2000))
     nowi = int(time.time())
 
     rows = keyring_store.db.execute("""
       SELECT node_id, last_seen_ts, last_state, trust_tier, owner_type, pinned, updated_ts
-      FROM mcn_node
+      FROM rcp_node
       ORDER BY COALESCE(last_seen_ts, 0) DESC
       LIMIT ?
     """, (limit,)).fetchall()
@@ -1600,7 +1600,7 @@ def mcn_nodes(limit: int = 200):
     for node_id, last_seen_ts, last_state, trust_tier, owner_type, pinned, updated_ts in rows:
         trows = keyring_store.db.execute("""
           SELECT transport, status, quality, latency_ms, hop_count, source, last_seen_ts, meta_json
-          FROM mcn_transport_last
+          FROM rcp_transport_last
           WHERE node_id=?
           ORDER BY transport ASC
         """, (node_id,)).fetchall()
@@ -1663,15 +1663,15 @@ def mcn_nodes(limit: int = 200):
 
     return {"ok": True, "now": nowi, "items": items}
     
-@app.patch("/mcn/node/{node_hex}")
-def mcn_update_node(node_hex: str, body: dict = Body(...)):
+@app.patch("/rcp/node/{node_hex}")
+def rcp_update_node(node_hex: str, body: dict = Body(...)):
     try:
         node_id = bytes.fromhex(node_hex)
     except Exception:
         return JSONResponse({"ok": False, "error": "bad_node_id"}, status_code=400)
 
     row = keyring_store.db.execute(
-        "SELECT 1 FROM mcn_node WHERE node_id = ?",
+        "SELECT 1 FROM rcp_node WHERE node_id = ?",
         (node_id,)
     ).fetchone()
 
@@ -1685,7 +1685,7 @@ def mcn_update_node(node_hex: str, body: dict = Body(...)):
     nowi = int(time.time())
 
     keyring_store.db.execute("""
-        UPDATE mcn_node
+        UPDATE rcp_node
         SET pinned = ?,
             trust_tier = ?,
             owner_type = ?,
@@ -1703,7 +1703,7 @@ def observed_stats(limit: int = 5000):
     limit = max(1, min(int(limit), 50000))
     rows = keyring_store.db.execute("""
       SELECT a_node_id, COUNT(*) as deg, MAX(last_seen_ts) as last_ts
-      FROM mcn_rns_adj
+      FROM rcp_rns_adj
       GROUP BY a_node_id
       ORDER BY deg DESC
       LIMIT ?
@@ -1727,7 +1727,7 @@ def observed_path(a: str, b: str, max_hops: int = 10):
     # Build adjacency (fast enough for now; later we can cache)
     rows = keyring_store.db.execute("""
       SELECT a_node_id, b_node_id
-      FROM mcn_rns_adj
+      FROM rcp_rns_adj
     """).fetchall()
 
     adj = {}
@@ -1791,7 +1791,7 @@ class RoomSendIn(BaseModel):
 def rooms():
     rows = keyring_store.db.execute("""
       SELECT room_id, name, vis, policy_json, created_ts, updated_ts
-      FROM mcn_room
+      FROM rcp_room
       ORDER BY updated_ts DESC
     """).fetchall()
 
@@ -1799,7 +1799,7 @@ def rooms():
     for room_id, name, vis, policy_json, created_ts, updated_ts in rows:
         rrows = keyring_store.db.execute("""
           SELECT fabric, selector, enabled, meta_json, updated_ts
-          FROM mcn_room_route
+          FROM rcp_room_route
           WHERE room_id=?
           ORDER BY fabric ASC, selector ASC
         """, (room_id,)).fetchall()
@@ -1832,7 +1832,7 @@ def create_room(body: RoomCreateIn):
         return JSONResponse({"ok": False, "error": "room_id_required"}, status_code=400)
 
     keyring_store.db.execute("""
-      INSERT INTO mcn_room(room_id, name, vis, policy_json, created_ts, updated_ts)
+      INSERT INTO rcp_room(room_id, name, vis, policy_json, created_ts, updated_ts)
       VALUES(?,?,?,?,?,?)
       ON CONFLICT(room_id) DO UPDATE SET
         name=excluded.name,
@@ -1845,7 +1845,7 @@ def create_room(body: RoomCreateIn):
     if body.routes:
         for r in body.routes:
             keyring_store.db.execute("""
-              INSERT INTO mcn_room_route(room_id, fabric, selector, meta_json, enabled, updated_ts)
+              INSERT INTO rcp_room_route(room_id, fabric, selector, meta_json, enabled, updated_ts)
               VALUES(?,?,?,?,?,?)
               ON CONFLICT(room_id, fabric, selector) DO UPDATE SET
                 meta_json=excluded.meta_json,
@@ -1864,7 +1864,7 @@ def room_messages(room_id: str, limit: int = 200):
     limit = max(1, min(int(limit), 500))
     rows = keyring_store.db.execute("""
       SELECT msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json
-      FROM mcn_message
+      FROM rcp_message
       WHERE room_id=?
       ORDER BY ts DESC
       LIMIT ?
@@ -1888,7 +1888,7 @@ def room_messages(room_id: str, limit: int = 200):
 def _room_routes(room_id: str):
     rrows = keyring_store.db.execute("""
       SELECT fabric, selector, enabled, meta_json
-      FROM mcn_room_route
+      FROM rcp_room_route
       WHERE room_id=? AND enabled=1
       ORDER BY fabric ASC, selector ASC
     """, (room_id,)).fetchall()
@@ -1932,12 +1932,12 @@ def room_send(room_id: str, body: RoomSendIn):
             for r in routes:
                 if (r.get("fabric") or "").lower() == "meshtastic":
                     keyring_store.db.execute("""
-                      INSERT INTO mcn_tx_job(created_ts, fabric, room_id, selector, body, meta_json, status)
+                      INSERT INTO rcp_tx_job(created_ts, fabric, room_id, selector, body, meta_json, status)
                       VALUES(?,?,?,?,?,?, 'queued')
                     """, (now, "meshtastic", room_id, r.get("selector"), text, _j({"routes": routes})))
 
             keyring_store.db.execute("""
-              INSERT OR REPLACE INTO mcn_message(msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
+              INSERT OR REPLACE INTO rcp_message(msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
               VALUES(?,?,?,?,?,?,?,?,?)
             """, (msg_id, room_id, fabric0, "operator", routes[0]["selector"], now, "text", text, _j({"routes": routes})))
 
@@ -2087,7 +2087,7 @@ def mesh_nodes(
     sql = f"""
       SELECT fabric,node_num,node_id,short_name,long_name,hw_model,role,
              last_heard_ts,hops_away,snr,rssi,lat,lon,alt,updated_ts
-      FROM mcn_mesh_node
+      FROM rcp_mesh_node
       WHERE {" AND ".join(where)}
       ORDER BY COALESCE(last_heard_ts,0) DESC, updated_ts DESC
       LIMIT ? OFFSET ?
@@ -2096,7 +2096,7 @@ def mesh_nodes(
 
     rows = keyring_store.db.execute(sql, tuple(args)).fetchall()
 
-    def mcn_id_from_mt(node_num: int) -> str:
+    def rcp_id_from_mt(node_num: int) -> str:
         src = f"mt:{int(node_num)}"
         return hashlib.sha256(src.encode("utf-8")).digest().hex()
 
@@ -2108,7 +2108,7 @@ def mesh_nodes(
             "fabric": fabric,
             "node_num": int(node_num),
             "node_id": node_id,
-            "mcn_node_id": mcn_id_from_mt(int(node_num)),
+            "rcp_node_id": rcp_id_from_mt(int(node_num)),
             "short_name": short_name,
             "long_name": long_name,
             "hw_model": hw_model,

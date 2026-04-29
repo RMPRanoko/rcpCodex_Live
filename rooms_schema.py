@@ -6,7 +6,7 @@ def ensure_rooms_schema(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON;")
 
     db.execute("""
-    CREATE TABLE IF NOT EXISTS mcn_room (
+    CREATE TABLE IF NOT EXISTS rcp_room (
       room_id     TEXT PRIMARY KEY,
       name        TEXT NOT NULL,
       vis         TEXT NOT NULL DEFAULT 'private', -- private/public
@@ -17,7 +17,7 @@ def ensure_rooms_schema(db: sqlite3.Connection) -> None:
     """)
 
     db.execute("""
-    CREATE TABLE IF NOT EXISTS mcn_room_route (
+    CREATE TABLE IF NOT EXISTS rcp_room_route (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       room_id     TEXT NOT NULL,
       fabric      TEXT NOT NULL,     -- 'reticulum' | 'lxmf' | 'meshtastic'
@@ -26,12 +26,12 @@ def ensure_rooms_schema(db: sqlite3.Connection) -> None:
       enabled     INTEGER NOT NULL DEFAULT 1,
       updated_ts  INTEGER NOT NULL,
       UNIQUE(room_id, fabric, selector),
-      FOREIGN KEY(room_id) REFERENCES mcn_room(room_id) ON DELETE CASCADE
+      FOREIGN KEY(room_id) REFERENCES rcp_room(room_id) ON DELETE CASCADE
     );
     """)
 
     db.execute("""
-    CREATE TABLE IF NOT EXISTS mcn_message (
+    CREATE TABLE IF NOT EXISTS rcp_message (
       msg_id     TEXT PRIMARY KEY, -- stable id: fabric:src:nonce or fabric:hash
       room_id    TEXT,
       fabric     TEXT NOT NULL,
@@ -41,12 +41,12 @@ def ensure_rooms_schema(db: sqlite3.Connection) -> None:
       kind       TEXT NOT NULL DEFAULT 'text',
       body       TEXT,
       meta_json  TEXT NOT NULL DEFAULT '{}',
-      FOREIGN KEY(room_id) REFERENCES mcn_room(room_id) ON DELETE SET NULL
+      FOREIGN KEY(room_id) REFERENCES rcp_room(room_id) ON DELETE SET NULL
     );
     """)
 
     db.execute("""
-CREATE TABLE IF NOT EXISTS mcn_tx_job (
+CREATE TABLE IF NOT EXISTS rcp_tx_job (
   job_id      INTEGER PRIMARY KEY AUTOINCREMENT,
   created_ts  INTEGER NOT NULL,
   claimed_ts  INTEGER,
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS mcn_tx_job (
 
 def ensure_meshtastic_schema(db):
     db.execute("""
-    CREATE TABLE IF NOT EXISTS mcn_mesh_node (
+    CREATE TABLE IF NOT EXISTS rcp_mesh_node (
       fabric        TEXT NOT NULL,
       node_num      INTEGER NOT NULL,
       node_id       TEXT NOT NULL,
@@ -85,8 +85,8 @@ def ensure_meshtastic_schema(db):
     """)
 
     db.execute("""
-    CREATE INDEX IF NOT EXISTS idx_mcn_mesh_node_updated
-    ON mcn_mesh_node(updated_ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_rcp_mesh_node_updated
+    ON rcp_mesh_node(updated_ts DESC);
     """)
 
 def upsert_mesh_node(
@@ -113,7 +113,7 @@ def upsert_mesh_node(
 
     db.execute(
         """
-        INSERT INTO mcn_mesh_node(
+        INSERT INTO rcp_mesh_node(
           fabric, node_num, node_id,
           short_name, long_name, hw_model, role,
           last_heard_ts, hops_away, snr, rssi,
@@ -123,17 +123,17 @@ def upsert_mesh_node(
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(fabric, node_num) DO UPDATE SET
           node_id=excluded.node_id,
-          short_name=COALESCE(excluded.short_name, mcn_mesh_node.short_name),
-          long_name=COALESCE(excluded.long_name, mcn_mesh_node.long_name),
-          hw_model=COALESCE(excluded.hw_model, mcn_mesh_node.hw_model),
-          role=COALESCE(excluded.role, mcn_mesh_node.role),
-          last_heard_ts=COALESCE(excluded.last_heard_ts, mcn_mesh_node.last_heard_ts),
-          hops_away=COALESCE(excluded.hops_away, mcn_mesh_node.hops_away),
-          snr=COALESCE(excluded.snr, mcn_mesh_node.snr),
-          rssi=COALESCE(excluded.rssi, mcn_mesh_node.rssi),
-          lat=COALESCE(excluded.lat, mcn_mesh_node.lat),
-          lon=COALESCE(excluded.lon, mcn_mesh_node.lon),
-          alt=COALESCE(excluded.alt, mcn_mesh_node.alt),
+          short_name=COALESCE(excluded.short_name, rcp_mesh_node.short_name),
+          long_name=COALESCE(excluded.long_name, rcp_mesh_node.long_name),
+          hw_model=COALESCE(excluded.hw_model, rcp_mesh_node.hw_model),
+          role=COALESCE(excluded.role, rcp_mesh_node.role),
+          last_heard_ts=COALESCE(excluded.last_heard_ts, rcp_mesh_node.last_heard_ts),
+          hops_away=COALESCE(excluded.hops_away, rcp_mesh_node.hops_away),
+          snr=COALESCE(excluded.snr, rcp_mesh_node.snr),
+          rssi=COALESCE(excluded.rssi, rcp_mesh_node.rssi),
+          lat=COALESCE(excluded.lat, rcp_mesh_node.lat),
+          lon=COALESCE(excluded.lon, rcp_mesh_node.lon),
+          alt=COALESCE(excluded.alt, rcp_mesh_node.alt),
           updated_ts=excluded.updated_ts
         """,
         (
@@ -155,8 +155,8 @@ def upsert_mesh_node(
         ),
     )
 
-    db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_tx_job_status ON mcn_tx_job(status, created_ts);")
-    db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_message_room_ts ON mcn_message(room_id, ts DESC);")
-    db.execute("CREATE INDEX IF NOT EXISTS idx_mcn_message_fabric_ts ON mcn_message(fabric, ts DESC);")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_tx_job_status ON rcp_tx_job(status, created_ts);")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_message_room_ts ON rcp_message(room_id, ts DESC);")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_message_fabric_ts ON rcp_message(fabric, ts DESC);")
 
     db.commit()

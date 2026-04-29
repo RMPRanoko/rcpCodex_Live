@@ -1,6 +1,6 @@
-# MCN Control Center
+# RCP Control Center
 
-MCN Control Center is a self-hosted mesh operations panel with Meshtastic USB agent support, node visibility, rooms/DM, trust graph views, GPS mapping, and operator controls.
+RCP Control Center is a self-hosted mesh operations panel with Meshtastic USB agent support, node visibility, rooms/DM, trust graph views, GPS mapping, and operator controls.
 This package is intended for local/self-hosted deployments first, with hosted-instance support planned later.
 
 ## Current baseline
@@ -10,8 +10,8 @@ That is the current known-good baseline environment for this release.
 
 ## What this package includes
 
-- MCN web UI
-- MCN API/backend
+- RCP web UI
+- RCP API/backend
 - SQLite-backed local data store
 - Meshtastic USB agent
 - Docker Compose deployment for local/self-hosted use
@@ -76,7 +76,7 @@ ls -l /dev/serial/by-id 2>/dev/null
 
 Preferred approach:
 
-use the stable /dev/serial/by-id/... path for MCN_MESH_PORT
+use the stable /dev/serial/by-id/... path for RCP_MESH_PORT
 map the underlying real device with devices: in docker-compose.yml
 Example
 
@@ -86,7 +86,7 @@ If your radio appears as:
 
 then set:
 
-MCN_MESH_PORT: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+RCP_MESH_PORT: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
 
 and map the real device, for example:
 
@@ -106,18 +106,18 @@ sudo docker compose ps
 
 You should normally see both services running:
 
-mcn-app
-mcn-meshtastic-agent
+rcp-app
+rcp-meshtastic-agent
 Viewing logs
 App logs
-sudo docker compose logs -f mcn-app
+sudo docker compose logs -f rcp-app
 Meshtastic agent logs
-sudo docker compose logs -f mcn-meshtastic-agent
+sudo docker compose logs -f rcp-meshtastic-agent
 Data storage
 
 The self-hosted Docker deployment stores runtime data in:
 
-./data/mcn.db
+./data/rcp.db
 
 This is the persistent SQLite database used by the app container.
 
@@ -129,7 +129,7 @@ gateway registration
 mesh directory ingestion
 GPS map and node details
 rooms and direct messages
-MCN node details and operator controls
+RCP node details and operator controls
 health/status card
 Docker-based self-hosted deployment
 Operational notes
@@ -147,7 +147,7 @@ Check whether the Meshtastic agent container is running:
 
 sudo docker compose ps
 
-If mcn-meshtastic-agent is not running, start the full stack again:
+If rcp-meshtastic-agent is not running, start the full stack again:
 
 sudo docker compose up -d --build
 Meshtastic agent fails to start due to missing USB path
@@ -163,8 +163,8 @@ The app is running, but there are no inbound/outbound messages
 
 Check both logs:
 
-sudo docker compose logs -f mcn-app
-sudo docker compose logs -f mcn-meshtastic-agent
+sudo docker compose logs -f rcp-app
+sudo docker compose logs -f rcp-meshtastic-agent
 
 Also confirm the agent service is present:
 

@@ -1,35 +1,35 @@
 
 services:
-  mcn-app:
+  rcp-app:
     build:
       context: .
       dockerfile: Dockerfile.app
-    container_name: mcn-app
+    container_name: rcp-app
     restart: unless-stopped
     ports:
       - "8788:8788"
     environment:
-      MCN_DB_PATH: /data/mcn.db
+      RCP_DB_PATH: /data/rcp.db
     volumes:
       - ./data:/data
 
-  mcn-meshtastic-agent:
+  rcp-meshtastic-agent:
     build:
       context: .
       dockerfile: Dockerfile.agent
-    container_name: mcn-meshtastic-agent
+    container_name: rcp-meshtastic-agent
     restart: unless-stopped
     depends_on:
-      - mcn-app
+      - rcp-app
     environment:
-      MCN_API: http://mcn-app:8788
-      MCN_ROOM_ID: ops
-      MCN_MESH_CHAN: 0
-      MCN_MESH_PORT: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
-      MCN_RECONNECT_SEC: 2.5
-      MCN_HTTP_TIMEOUT: 10.0
-      MCN_DIR_EVERY: 15
-      MCN_TELEMETRY_EVERY: 15
+      RCP_API: http://rcp-app:8788
+      RCP_ROOM_ID: ops
+      RCP_MESH_CHAN: 0
+      RCP_MESH_PORT: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+      RCP_RECONNECT_SEC: 2.5
+      RCP_HTTP_TIMEOUT: 10.0
+      RCP_DIR_EVERY: 15
+      RCP_TELEMETRY_EVERY: 15
     devices:
       - "/dev/ttyUSB0:/dev/ttyUSB0"
     volumes:

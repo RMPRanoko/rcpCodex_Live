@@ -4,7 +4,7 @@ UI_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MCN Control Center</title>
+  <title>RCP Control Center</title>
   <style>
     body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 16px; }
     .row { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
@@ -28,7 +28,7 @@ UI_HTML = r"""<!doctype html>
     .badge { display:inline-block; padding:2px 8px; border:1px solid rgba(255,255,255,.15); border-radius:999px; font-size:11px; margin-right:6px; }
     .btn { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.16); padding:6px 10px; border-radius:10px; cursor:pointer; }
     .btn:hover { background:rgba(255,255,255,.12); }
-    #mcn_nodes thead th { position: sticky; top: 0; background: white; z-index: 1; }
+    #rcp_nodes thead th { position: sticky; top: 0; background: white; z-index: 1; }
     @keyframes dash {
     to { stroke-dashoffset: -80; }
     }
@@ -65,7 +65,7 @@ UI_HTML = r"""<!doctype html>
 ></script>
 </head>
 <body>
-  <h1 style="margin:0 0 12px 0;">MCN Control Center</h1>
+  <h1 style="margin:0 0 12px 0;">RCP Control Center</h1>
 <div class="muted" id="status">Loading…</div>
 
 <div id="deviceHealthCard" class="card" style="margin-top:12px; padding:14px 16px;">
@@ -159,24 +159,24 @@ UI_HTML = r"""<!doctype html>
 <div class="sep"></div>
 
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-          <h2 style="font-size:14px;margin:0;">MCN Nodes</h2>
+          <h2 style="font-size:14px;margin:0;">RCP Nodes</h2>
           <div class="muted" style="font-size:12px;">Observed telemetry (Reticulum/agents)</div>
         </div>
 
         <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-  <input id="q_mcn" placeholder="Search MCN (id or name)…"
+  <input id="q_rcp" placeholder="Search RCP (id or name)…"
          style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
 </div>
 
 <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin: 0 0 10px 0; font-size:12px;">
-  <label><input type="checkbox" id="mcn_filter_pinned"> pinned</label>
-  <label><input type="checkbox" id="mcn_filter_trusted"> trusted</label>
-  <label><input type="checkbox" id="mcn_filter_gateway"> gateway</label>
-  <label><input type="checkbox" id="mcn_filter_stale"> stale</label>
+  <label><input type="checkbox" id="rcp_filter_pinned"> pinned</label>
+  <label><input type="checkbox" id="rcp_filter_trusted"> trusted</label>
+  <label><input type="checkbox" id="rcp_filter_gateway"> gateway</label>
+  <label><input type="checkbox" id="rcp_filter_stale"> stale</label>
 </div>
 
         <div style="max-height: 260px; overflow:auto; border:1px solid #eee; border-radius:12px;">
-          <table id="mcn_nodes">
+          <table id="rcp_nodes">
             <thead>
               <tr>
                 <tr>
@@ -586,8 +586,8 @@ function gpsPopupHtml(n, nowSec) {
       }
 
       ${
-        n?.mcn_node_id
-          ? `<div style="margin-top:8px;"><button class="btn" data-open-node="${esc(n.mcn_node_id)}">Open details</button></div>`
+        n?.rcp_node_id
+          ? `<div style="margin-top:8px;"><button class="btn" data-open-node="${esc(n.rcp_node_id)}">Open details</button></div>`
           : ""
       }
     </div>
@@ -749,7 +749,7 @@ const maxW = Math.max(1, ...edges.map(e => e.w || 0));
   // Transports:
   // - center node: from /node payload
   // - neighbors: from /node/{id}/graph neighbor_transports
-  const centerTransports = (nodeData?.mcn?.transports || []);
+  const centerTransports = (nodeData?.rcp?.transports || []);
   const nt = (graphData.neighbor_transports || {}); // {hex: [ {transport,status,source}, ... ]}
 
   function transportsFor(idHex) {
@@ -1081,7 +1081,7 @@ async function loadAll() {
   await Promise.allSettled([
     refreshSubjects(),
     refreshGraph(),
-    refreshMcnNodes(),
+    refreshRcpNodes(),
     refreshMeshNodes(),
     refreshObservedGraph(),
     refreshRooms(),
@@ -1112,7 +1112,7 @@ function startAutoRefresh() {
       await refreshGraph();
       await refreshMeshNodes();
       await refreshObservedGraph();
-      if (typeof refreshMcnNodes === "function") await refreshMcnNodes();
+      if (typeof refreshRcpNodes === "function") await refreshRcpNodes();
 
       // Rooms
       if (typeof refreshRooms === "function") await refreshRooms();
@@ -1141,12 +1141,12 @@ async function refreshSubjects() {
   }
 }
 
-let MCN_NODES = [];
+let RCP_NODES = [];
 
 function isPinnedNode(n) {
   return !!(
     n?.pinned ||
-    n?.mcn?.pinned ||
+    n?.rcp?.pinned ||
     n?.meta_json?.pinned
   );
 }
@@ -1155,7 +1155,7 @@ function isPinnedSubject(it) {
   const sub = normHex(it?.sub || "");
   if (!sub) return false;
 
-  const match = (MCN_NODES || []).find(n => normHex(n.node_id) === sub);
+  const match = (RCP_NODES || []).find(n => normHex(n.node_id) === sub);
   return isPinnedNode(match);
 }
 
@@ -1182,16 +1182,16 @@ function transportBadges(transports) {
   }).join(" ");
 }
 
-async function refreshMcnNodes() {
+async function refreshRcpNodes() {
   try {
-    const res = await fetch(API + "/mcn/nodes?limit=200");
+    const res = await fetch(API + "/rcp/nodes?limit=200");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
     const data = await res.json();
-    MCN_NODES = data.items || [];
-    renderMcnNodes();
+    RCP_NODES = data.items || [];
+    renderRcpNodes();
   } catch (e) {
-    console.warn("refreshMcnNodes failed", e);
+    console.warn("refreshRcpNodes failed", e);
   }
 }
 
@@ -1341,7 +1341,7 @@ async function refreshMeshNodes() {
     renderMeshDirectory();
     renderMeshNodes();
     renderGpsMap();
-    renderMcnNodes();
+    renderRcpNodes();
   } catch (e) {
     console.warn("refreshMeshNodes failed", e);
   }
@@ -1351,7 +1351,7 @@ function isTrustedNode(n) {
   const tier =
     String(
       n?.trust_tier ??
-      n?.mcn?.trust_tier ??
+      n?.rcp?.trust_tier ??
       n?.meta_json?.trust_tier ??
       ""
     ).toLowerCase();
@@ -1363,7 +1363,7 @@ function isGatewayNode(n) {
   const owner =
     String(
       n?.owner_type ??
-      n?.mcn?.owner_type ??
+      n?.rcp?.owner_type ??
       n?.meta_json?.owner_type ??
       ""
     ).toLowerCase();
@@ -1391,7 +1391,7 @@ async function saveNodeSettings(nodeIdHex) {
   const pinBtn = document.getElementById("btnPin");
   const pinned = pinBtn?.dataset?.pinned === "1";
 
-  const res = await fetch(API + "/mcn/node/" + nodeIdHex, {
+  const res = await fetch(API + "/rcp/node/" + nodeIdHex, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1589,14 +1589,14 @@ async function openDmForMeshtastic(nodeNumStr) {
   if (out) out.textContent = "";
 }
 
-function renderMcnNodes() {
-  const q = (document.getElementById("q_mcn")?.value || "").trim().toLowerCase();
-  const onlyPinned = !!document.getElementById("mcn_filter_pinned")?.checked;
-  const onlyTrusted = !!document.getElementById("mcn_filter_trusted")?.checked;
-  const onlyGateway = !!document.getElementById("mcn_filter_gateway")?.checked;
-  const onlyStale = !!document.getElementById("mcn_filter_stale")?.checked;
+function renderRcpNodes() {
+  const q = (document.getElementById("q_rcp")?.value || "").trim().toLowerCase();
+  const onlyPinned = !!document.getElementById("rcp_filter_pinned")?.checked;
+  const onlyTrusted = !!document.getElementById("rcp_filter_trusted")?.checked;
+  const onlyGateway = !!document.getElementById("rcp_filter_gateway")?.checked;
+  const onlyStale = !!document.getElementById("rcp_filter_stale")?.checked;
 
-  let items = MCN_NODES.slice();
+  let items = RCP_NODES.slice();
 
   if (q) {
     items = items.filter(n => {
@@ -1632,7 +1632,7 @@ function renderMcnNodes() {
     )
   );
 
-  const tbody = document.querySelector("#mcn_nodes tbody");
+  const tbody = document.querySelector("#rcp_nodes tbody");
   tbody.innerHTML = "";
 
   for (const n of items) {
@@ -1663,9 +1663,9 @@ function renderSubjects() {
 
   let items = SUBJECTS.slice();
 
-  // Fallback: synthesize subject rows from live MCN nodes if trust subjects are empty
-  if (!items.length && (MCN_NODES || []).length) {
-    items = MCN_NODES.map(n => ({
+  // Fallback: synthesize subject rows from live RCP nodes if trust subjects are empty
+  if (!items.length && (RCP_NODES || []).length) {
+    items = RCP_NODES.map(n => ({
       sub: n.node_id,
       label: n.mesh_short_name || n.mesh_long_name || short(n.node_id),
       zone: "—",
@@ -2044,9 +2044,9 @@ const effBadges = [
     ? `<span class="badge">role:${esc(String(eff.role))}</span>` : "",
 ].filter(Boolean).join(" ") || `<span class="muted">no tags</span>`;
 
-const mcn = data.mcn || {};
-const mnode = mcn.node || {};
-const transports = mcn.transports || [];
+const rcp = data.rcp || {};
+const mnode = rcp.node || {};
+const transports = rcp.transports || [];
 
 function parseMeta(t){
   try { return JSON.parse(t.meta_json || "{}"); } catch { return {}; }
@@ -2109,7 +2109,7 @@ function transportIcons(list) {
   }).join(" ");
 }
 
-const evts = (mcn.events || []);
+const evts = (rcp.events || []);
 const evtRows = evts.slice(0, 10).map(e =>
   `<div class="muted" style="margin:4px 0;">
      <span class="mono">${esc(new Date(e.at_ts*1000).toLocaleString())}</span>
@@ -2213,7 +2213,7 @@ const miniMesh = `
     </div>
 
     <div class="sep"></div>
-    <h2 style="font-size:14px;margin:0 0 6px 0;">MCN badges</h2>
+    <h2 style="font-size:14px;margin:0 0 6px 0;">RCP badges</h2>
     <div style="margin:6px 0 8px 0;">
     <span class="badge">health:${esc(data.health || "unknown")}</span>
     ${mnode.last_seen_ts ? `<span class="badge">last:${esc(tsToLocal(mnode.last_seen_ts))}</span>` : ``}
@@ -2263,7 +2263,7 @@ const miniMesh = `
   <div id="nodeSaveMsg" class="muted"></div>
 </div>
 
-    <div class="muted" style="margin:10px 0 4px 0;">Recent MCN events</div>
+    <div class="muted" style="margin:10px 0 4px 0;">Recent RCP events</div>
     <div>${evtRows}</div>
 
     <div class="sep"></div>
@@ -2342,7 +2342,7 @@ if (saveBtn) {
     const ok = await saveNodeSettings(idHex);
 
     if (ok) {
-      await refreshMcnNodes();
+      await refreshRcpNodes();
       await openNode(idHex, { silent: true });
     }
   });
@@ -2458,8 +2458,8 @@ function startEvents() {
   es.onmessage = async (ev) => {
     try {
       const evt = JSON.parse(ev.data);
-      if (evt.type === "KAM" || evt.type === "TAM" || evt.type === "TRANSPORT" || evt.type === "MCN_NODE" || evt.type === "ROOM" || evt.type === "MSG") {
-        await refreshMcnNodes();
+      if (evt.type === "KAM" || evt.type === "TAM" || evt.type === "TRANSPORT" || evt.type === "RCP_NODE" || evt.type === "ROOM" || evt.type === "MSG") {
+        await refreshRcpNodes();
         await refreshSubjects();
         await refreshGraph();
         await refreshObservedStats();
@@ -2471,8 +2471,8 @@ function startEvents() {
 }
 
 setInterval(() => {
-  if (typeof refreshMcnNodes === "function") {
-    refreshMcnNodes().catch(err => console.warn("refreshMcnNodes error", err));
+  if (typeof refreshRcpNodes === "function") {
+    refreshRcpNodes().catch(err => console.warn("refreshRcpNodes error", err));
   }
 }, 2500);
 
@@ -2529,14 +2529,14 @@ document.addEventListener("input", (e) => {
   if (
     e.target &&
     (
-      e.target.id === "q_mcn" ||
-      e.target.id === "mcn_filter_pinned" ||
-      e.target.id === "mcn_filter_trusted" ||
-      e.target.id === "mcn_filter_gateway" ||
-      e.target.id === "mcn_filter_stale"
+      e.target.id === "q_rcp" ||
+      e.target.id === "rcp_filter_pinned" ||
+      e.target.id === "rcp_filter_trusted" ||
+      e.target.id === "rcp_filter_gateway" ||
+      e.target.id === "rcp_filter_stale"
     )
   ) {
-    renderMcnNodes();
+    renderRcpNodes();
   }
 });
 document.addEventListener("change", (e) => {

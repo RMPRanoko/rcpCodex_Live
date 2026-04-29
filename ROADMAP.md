@@ -1,6 +1,6 @@
 Phase 1 — Self-hosted foundation
 
-Build a stable self-hosted MCN release for real-world operators.
+Build a stable self-hosted RCP release for real-world operators.
 Docker-based self-hosted deployment
 Raspberry Pi 5 validated as the known-good baseline
 Meshtastic USB support for local deployments
@@ -10,7 +10,7 @@ first public self-hosted release
 
 Phase 2 — Local product polish
 
-Make MCN easier and more reliable for day-to-day local use.
+Make RCP easier and more reliable for day-to-day local use.
 Windows installer path for non-Docker users
 simpler setup and first-run experience
 improved diagnostics and recovery
@@ -19,9 +19,9 @@ outbound retry handling when a send fails or is not confirmed
 clearer send status across supported fabrics
 stronger operator-facing UX polish
 
-Phase 3 — Hosted MCN instances
+Phase 3 — Hosted RCP instances
 
-Offer MCN as a hosted service.
+Offer RCP as a hosted service.
 hosted customer instances on OVH
 tenant isolation and instance provisioning
 billing-linked instance creation
@@ -38,7 +38,7 @@ simplified onboarding for local-radio-to-hosted workflows
 
 Phase 5 — Multi-fabric expansion
 
-Grow MCN into a broader mesh operations platform.
+Grow RCP into a broader mesh operations platform.
 deeper Reticulum support
 deeper Meshcore support
 true multi-fabric directory and inventory views
@@ -64,4 +64,4 @@ Hosted OVH architecture planning
 Local connector design for hosted users
 Product vision
 
-MCN is a self-hosted and hosted mesh operations platform that connects local radios, live network telemetry, messaging, and trust-aware node management into one control center.
+RCP is a self-hosted and hosted mesh operations platform that connects local radios, live network telemetry, messaging, and trust-aware node management into one control center.

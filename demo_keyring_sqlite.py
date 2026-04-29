@@ -19,7 +19,7 @@ def verify_tam_with_store(tam: TAM, store: KeyringStore):
 
 
 def main():
-    store = KeyringStore("mcn.db")
+    store = KeyringStore("rcp.db")
 
     signer_priv = Ed25519PrivateKey.generate()
 

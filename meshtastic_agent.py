@@ -9,24 +9,24 @@ import requests
 from pubsub import pub
 from meshtastic.serial_interface import SerialInterface
 
-MCN_API = os.environ.get("MCN_API", "http://127.0.0.1:8788").rstrip("/")
-ROOM_ID = os.environ.get("MCN_ROOM_ID", "ops")
-CHANNEL = int(os.environ.get("MCN_MESH_CHAN", "0"))
+RCP_API = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
+ROOM_ID = os.environ.get("RCP_ROOM_ID", "ops")
+CHANNEL = int(os.environ.get("RCP_MESH_CHAN", "0"))
 
-# If you know the port, set MCN_MESH_PORT=/dev/ttyACM0 (recommended)
-PORT = os.environ.get("MCN_MESH_PORT", "").strip()
+# If you know the port, set RCP_MESH_PORT=/dev/ttyACM0 (recommended)
+PORT = os.environ.get("RCP_MESH_PORT", "").strip()
 
-POLL_RECONNECT_SEC = float(os.environ.get("MCN_RECONNECT_SEC", "2.5"))
-HTTP_TIMEOUT = float(os.environ.get("MCN_HTTP_TIMEOUT", "10.0"))
+POLL_RECONNECT_SEC = float(os.environ.get("RCP_RECONNECT_SEC", "2.5"))
+HTTP_TIMEOUT = float(os.environ.get("RCP_HTTP_TIMEOUT", "10.0"))
 
 import hashlib
 
-def mcn_id_from_mt(node_num: int) -> str:
+def rcp_id_from_mt(node_num: int) -> str:
     src = f"mt:{int(node_num)}"
     return hashlib.sha256(src.encode("utf-8")).digest().hex()
 
 def post_transport(sub_hex: str, status: str, meta: dict):
-    url = f"{MCN_API}/admin/node/{sub_hex}/transport"
+    url = f"{RCP_API}/admin/node/{sub_hex}/transport"
     payload = {
         "transport": "meshtastic",
         "status": status,
@@ -60,7 +60,7 @@ def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta:
         "text": text,
         "meta": meta or {},
     }
-    url = f"{MCN_API}/admin/ingest_message"
+    url = f"{RCP_API}/admin/ingest_message"
     try:
         r = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
         if r.status_code != 200:
@@ -70,7 +70,7 @@ def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta:
 
 def post_nodes_directory(iface):
     """
-    Periodically publish Meshtastic node directory into mcn_mesh_node.
+    Periodically publish Meshtastic node directory into rcp_mesh_node.
     Uses iface.nodes (dict keyed by '!xxxxxxxx').
 
     This is best-effort and must never crash the agent.
@@ -151,7 +151,7 @@ def post_nodes_directory(iface):
             return
 
         payload = {"fabric": "meshtastic", "nodes": out}
-        url = f"{MCN_API}/admin/meshtastic/nodes_upsert"
+        url = f"{RCP_API}/admin/meshtastic/nodes_upsert"
 
         print(f"[MESH] directory push: nodes={len(out)}", flush=True)
         r = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
@@ -234,7 +234,7 @@ def on_receive(packet, interface):  # pubsub signature
 
 def poll_telemetry(iface):
     """
-    Poll known nodes from the connected meshtastic radio and push into MCN transport meta.
+    Poll known nodes from the connected meshtastic radio and push into RCP transport meta.
     This is best-effort; different firmware versions expose slightly different fields.
     """
     try:
@@ -255,7 +255,7 @@ def poll_telemetry(iface):
             except Exception:
                 continue
 
-            sub_hex = mcn_id_from_mt(nnum)
+            sub_hex = rcp_id_from_mt(nnum)
 
             user = info.get("user") or {}
             pos  = info.get("position") or {}
@@ -321,7 +321,7 @@ def poll_telemetry(iface):
 
 def main():
     print("[MESH] Starting Meshtastic USB agent", flush=True)
-    print(f"[MESH] MCN_API={MCN_API} ROOM_ID={ROOM_ID} CHAN={CHANNEL}", flush=True)
+    print(f"[MESH] RCP_API={RCP_API} ROOM_ID={ROOM_ID} CHAN={CHANNEL}", flush=True)
 
     # subscribe once
     pub.subscribe(on_receive, "meshtastic.receive")
@@ -357,7 +357,7 @@ def main():
 
                 if local_num and local_num > 0:
                     requests.post(
-                        f"{MCN_API}/admin/meshtastic/gateway",
+                        f"{RCP_API}/admin/meshtastic/gateway",
                         json={
                             "node_num": local_num,
                             "port": port,
@@ -378,12 +378,12 @@ def main():
                         meta={"note": "agent_start"})
                         
             last_telemetry = 0
-            TELEMETRY_EVERY = float(os.environ.get("MCN_TELEMETRY_EVERY", "15"))
+            TELEMETRY_EVERY = float(os.environ.get("RCP_TELEMETRY_EVERY", "15"))
 
             last_dir = 0.0
             last_tel = 0.0
-            DIR_EVERY = float(os.environ.get("MCN_DIR_EVERY", "15"))
-            TEL_EVERY = float(os.environ.get("MCN_TELEMETRY_EVERY", "15"))
+            DIR_EVERY = float(os.environ.get("RCP_DIR_EVERY", "15"))
+            TEL_EVERY = float(os.environ.get("RCP_TELEMETRY_EVERY", "15"))
 
             while True:
                 now_s = time.time()
@@ -407,7 +407,7 @@ def main():
                 # poll for outbound jobs...
                 try:
                     res = requests.get(
-                        f"{MCN_API}/admin/tx/next",
+                        f"{RCP_API}/admin/tx/next",
                         params={"fabric": "meshtastic"},
                         timeout=HTTP_TIMEOUT
                     ).json()
@@ -447,7 +447,7 @@ def main():
                         # ack
                         jid = job.get("job_id")
                         requests.post(
-                            f"{MCN_API}/admin/tx/{jid}/ack",
+                            f"{RCP_API}/admin/tx/{jid}/ack",
                             json={"ok": True},
                             timeout=HTTP_TIMEOUT
                         )

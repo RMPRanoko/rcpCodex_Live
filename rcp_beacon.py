@@ -4,9 +4,9 @@ import RNS
 import cbor2
 from collections import deque
 
-APP_NAME = "mcn"
+APP_NAME = "rcp"
 ASPECT  = "peer"
-LOCAL_NODE_HEX = os.environ.get("MCN_NODE_HEX") or "4a87a994ab8f9d2352a413504ef61c4a4066e90e1b93dbe2c97aa3ec573b987b"
+LOCAL_NODE_HEX = os.environ.get("RCP_NODE_HEX") or "4a87a994ab8f9d2352a413504ef61c4a4066e90e1b93dbe2c97aa3ec573b987b"
 ANNOUNCE_EVERY_SEC = 20
 
 # Keep the last N peer dest_hashes we heard
@@ -14,7 +14,7 @@ HEARD = deque(maxlen=64)
 
 class HeardAnnounceHandler:
     def __init__(self, my_dest_hash: bytes):
-        self.aspect_filter = "mcn.peer"
+        self.aspect_filter = "rcp.peer"
         self.my_dest_hash = my_dest_hash
 
     def received_announce(self, destination_hash, announced_identity, app_data, *args, **kwargs):
@@ -35,11 +35,11 @@ def main():
     node_id = bytes.fromhex(LOCAL_NODE_HEX)
 
     while True:
-        # MCN2 = node_id + neighbor dest hashes (best-effort)
+        # RCP2 = node_id + neighbor dest hashes (best-effort)
         neighbors = list(dict.fromkeys(list(HEARD)))[:32]  # unique, cap 32
         payload = cbor2.dumps({"n": neighbors}, canonical=True)
 
-        app_data = b"MCN2" + node_id + payload
+        app_data = b"RCP2" + node_id + payload
 
         dest.announce(app_data=app_data)
         time.sleep(ANNOUNCE_EVERY_SEC)

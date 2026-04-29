@@ -5,15 +5,15 @@ from xml.sax import handler
 import RNS
 import cbor2
 
-DB_PATH = "mcn.db"
+DB_PATH = "rcp.db"
 POLL_SEC = 3
 
 LOCAL_NODE_HEX = "2c1dbad27c2a80fac10e29e8f99a9f151b0f19a192b40619dac7fb62e7ff0eb5"
 
-class McnPeerAnnounceHandler:
+class RcpPeerAnnounceHandler:
     def __init__(self, db):
         self.db = db
-        self.aspect_filter = "mcn.peer"
+        self.aspect_filter = "rcp.peer"
 
     def received_announce(self, destination_hash, announced_identity, app_data, *args, **kwargs):
         try:
@@ -21,7 +21,7 @@ class McnPeerAnnounceHandler:
                 return
 
             ver = app_data[:4]
-            if ver not in (b"MCN1", b"MCN2"):
+            if ver not in (b"RCP1", b"RCP2"):
                 return
 
             node_id = app_data[4:36]
@@ -53,7 +53,7 @@ class McnPeerAnnounceHandler:
 
             # Always store the binding dest_hash -> node_id
             upsert_peer_mapping(self.db, destination_hash, node_id, now, hops, via_iface, next_hop)
-            upsert_mcn_node(self.db, node_id, state="online")
+            upsert_rcp_node(self.db, node_id, state="online")
 
             # Mark transport seen
             upsert_transport(
@@ -65,8 +65,8 @@ class McnPeerAnnounceHandler:
                 source="observed",
             )
 
-            # If MCN2, parse neighbors and write peer-to-peer edges
-            if ver == b"MCN2" and len(app_data) > 36:
+            # If RCP2, parse neighbors and write peer-to-peer edges
+            if ver == b"RCP2" and len(app_data) > 36:
                 try:
                     payload = cbor2.loads(app_data[36:])
                     neigh = payload.get("n") if isinstance(payload, dict) else None
@@ -97,7 +97,7 @@ class McnPeerAnnounceHandler:
                     pass
 
             print(
-                f"[MCN] peer announce: v={ver.decode()} node={node_id.hex()[:8]}.. dest={destination_hash.hex()[:8]}.. hops={hops} via={via_iface}",
+                f"[RCP] peer announce: v={ver.decode()} node={node_id.hex()[:8]}.. dest={destination_hash.hex()[:8]}.. hops={hops} via={via_iface}",
                 flush=True
             )
 
@@ -113,7 +113,7 @@ def upsert_transport(db, node_id, transport, status,
         meta_json = json.dumps({"meta_error": "non_json_meta"}, separators=(",", ":"), ensure_ascii=False)
 
     db.execute("""
-      INSERT INTO mcn_transport_last
+      INSERT INTO rcp_transport_last
         (node_id, transport, status, quality, latency_ms, hop_count, last_seen_ts, meta_json, source)
       VALUES (?,?,?,?,?,?,?,?,?)
       ON CONFLICT(node_id, transport)
@@ -152,7 +152,7 @@ def iface_is_up(iface) -> bool:
 
 def upsert_peer_mapping(db, dest_hash, node_id, now_ts, hops, via_iface, next_hop):
     db.execute("""
-      INSERT INTO mcn_rns_peer(dest_hash, node_id, last_seen_ts, hops, via_iface, next_hop)
+      INSERT INTO rcp_rns_peer(dest_hash, node_id, last_seen_ts, hops, via_iface, next_hop)
       VALUES(?,?,?,?,?,?)
       ON CONFLICT(dest_hash) DO UPDATE SET
         node_id=excluded.node_id,
@@ -165,14 +165,14 @@ def upsert_peer_mapping(db, dest_hash, node_id, now_ts, hops, via_iface, next_ho
 
 def resolve_node_id_by_dest(db, dest_hash: bytes):
     row = db.execute(
-        "SELECT node_id FROM mcn_rns_peer WHERE dest_hash=?",
+        "SELECT node_id FROM rcp_rns_peer WHERE dest_hash=?",
         (dest_hash,),
     ).fetchone()
     return row[0] if row else None
 
 def upsert_rns_adj(db, a_node_id: bytes, b_node_id: bytes, now_ts: int, *, hops=None, quality=None, source="observed"):
     db.execute("""
-      INSERT INTO mcn_rns_adj(a_node_id, b_node_id, last_seen_ts, quality, hops, source)
+      INSERT INTO rcp_rns_adj(a_node_id, b_node_id, last_seen_ts, quality, hops, source)
       VALUES(?,?,?,?,?,?)
       ON CONFLICT(a_node_id, b_node_id) DO UPDATE SET
         last_seen_ts=excluded.last_seen_ts,
@@ -183,28 +183,28 @@ def upsert_rns_adj(db, a_node_id: bytes, b_node_id: bytes, now_ts: int, *, hops=
     db.commit()
 
 def main():
-    print("[MCN] Starting Reticulum agent", flush=True)
+    print("[RCP] Starting Reticulum agent", flush=True)
 
     RNS.Reticulum()
-    print("[MCN] Reticulum initialised", flush=True)
+    print("[RCP] Reticulum initialised", flush=True)
 
     db = sqlite3.connect(DB_PATH, check_same_thread=False)
-    handler = McnPeerAnnounceHandler(db)
+    handler = RcpPeerAnnounceHandler(db)
     RNS.Transport.register_announce_handler(handler)
-    print("[MCN] announce handler registered for mcn.peer", flush=True)
+    print("[RCP] announce handler registered for rcp.peer", flush=True)
     db.execute("PRAGMA journal_mode=WAL;")
     db.execute("PRAGMA synchronous=NORMAL;")
 
     local_node_id = bytes.fromhex(LOCAL_NODE_HEX)
 
-    print("[MCN] Entering main loop", flush=True)
+    print("[RCP] Entering main loop", flush=True)
 
     while True:
         try:
             ifaces = list(getattr(RNS.Transport, "interfaces", []) or [])
-            upsert_mcn_node(db, local_node_id, state="online")
+            upsert_rcp_node(db, local_node_id, state="online")
 
-            print(f"[MCN] tick: interfaces={len(ifaces)}", flush=True)
+            print(f"[RCP] tick: interfaces={len(ifaces)}", flush=True)
 
             if not ifaces:
                 upsert_transport(
@@ -236,17 +236,17 @@ def main():
                 msg = f"{type(e).__name__}: {str(e)}"
             except Exception:
                 msg = f"{type(e).__name__}"
-            print("[MCN] ERROR:", msg, flush=True)
+            print("[RCP] ERROR:", msg, flush=True)
             import traceback
             traceback.print_exc()
             time.sleep(1)
 
         time.sleep(POLL_SEC)
 
-def upsert_mcn_node(db, node_id, state="online"):
+def upsert_rcp_node(db, node_id, state="online"):
     now = int(time.time())
     db.execute("""
-      INSERT INTO mcn_node(
+      INSERT INTO rcp_node(
         node_id, first_seen_ts, last_seen_ts, last_state, updated_ts
       )
       VALUES(?, ?, ?, ?, ?)
@@ -261,7 +261,7 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("[MCN] stopped (ctrl-c)", flush=True)
+        print("[RCP] stopped (ctrl-c)", flush=True)
     except Exception as e:
-        print("[MCN] FATAL:", repr(e), flush=True)
+        print("[RCP] FATAL:", repr(e), flush=True)
         raise

@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS idx_tam_ts  ON tam(ts);
 """
 
 class TAMStoreSQLite:
-    def __init__(self, path: str = "mcn.db") -> None:
+    def __init__(self, path: str = "rcp.db") -> None:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self._lock = threading.Lock()
         self.db.execute("PRAGMA journal_mode=WAL;")
