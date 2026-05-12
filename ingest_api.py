@@ -13,12 +13,16 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi import Body
 
+import base64
+import requests as _requests
+
 from replay_guard import ReplayGuard
 from kam_v1 import KAM, verify_kam
-from tam_v1 import TAM, verify_tam
+from tam_v1 import TAM, verify_tam, sign_tam, CLAIM, SCOPE
 
 from keyring_store import KeyringStore
 from tam_store_sqlite import TAMStoreSQLite
+import operator_identity
 
 from fastapi.responses import HTMLResponse
 from ui import UI_HTML
@@ -44,6 +48,10 @@ EVENT_LOCK = asyncio.Lock()
 
 app = FastAPI(title="RCP Control Plane", version="0.1")
 
+@app.on_event("startup")
+async def _startup():
+    asyncio.create_task(_federation_sync_loop())
+
 # DB files (we are using ONE database file)
 DB_PATH = os.environ.get("RCP_DB_PATH", "rcp.db")
 
@@ -66,6 +74,16 @@ ensure_rcp_schema(keyring_store.db)
 ensure_rooms_schema(keyring_store.db)
 ensure_meshtastic_schema(keyring_store.db)
 tam_store = TAMStoreSQLite(DB_PATH)
+
+# Operator identity (created/loaded at startup)
+operator_identity.load_or_create(keyring_store)
+
+# Federation config (persisted in memory; survives restarts via env or PUT)
+_fed_config: dict = {
+    "relay_url": os.environ.get("RCP_RELAY_URL", ""),
+    "auto_sync_minutes": int(os.environ.get("RCP_RELAY_SYNC_MIN", "30")),
+}
+_fed_status: dict = {"last_sync_ts": 0, "last_error": "", "ok": True}
 
 # Replay protection (in-memory)
 replay = ReplayGuard(max_ids=20000)
@@ -620,40 +638,52 @@ def trust(sub_hex: str, limit: int = 500):
 
     rows = tam_store.list_active_for_subject(sub, now_epoch=nowi, limit=limit)
 
-    # service -> sum(confidence) and evidence list
+    # service -> aggregated data
     svc_map = {}
 
     for ts, exp, sc, ct, sid, cnf, svc in rows:
         svc_key = "global" if svc is None else str(int(svc))
-        entry = svc_map.setdefault(svc_key, {"vouch_sum": 0, "evidence": []})
+        entry = svc_map.setdefault(svc_key, {
+            "vouch_sum": 0, "warn_sum": 0, "warn_sids": set(), "evidence": [],
+        })
 
-        # v1: only count VOUCH (ct == 0 in our current code)
-        if int(ct) == 0:
-            entry["vouch_sum"] += int(cnf)
+        ct_i = int(ct)
+        sid_hex = sid.hex() if isinstance(sid, (bytes, bytearray)) else str(sid)
+        cnf_i = int(cnf)
 
-        # keep evidence small but useful
+        if ct_i == 0:   # VOUCH
+            entry["vouch_sum"] += cnf_i
+        elif ct_i == 5:  # WARN
+            entry["warn_sum"] += cnf_i
+            entry["warn_sids"].add(sid_hex)
+
         if len(entry["evidence"]) < 10:
             entry["evidence"].append({
                 "ts": int(ts),
                 "exp": int(exp),
-                "ct": int(ct),
+                "ct": ct_i,
                 "sc": int(sc),
-                "sid": sid.hex(),
-                "cnf": int(cnf),
+                "sid": sid_hex,
+                "cnf": cnf_i,
             })
 
     # compute status per service
     trust_out = {}
     for svc_key, data in svc_map.items():
         s = int(data.get("vouch_sum", 0))
+        warn_s = int(data.get("warn_sum", 0))
+        warn_sids = data.get("warn_sids", set())
+        unique_warn_signers = len(warn_sids)
         evi = list(data.get("evidence", []))
 
         count = len(evi)
         unique_signers = len({e.get("sid") for e in evi if e.get("sid")})
 
-        # signer score rollup (sum of cnf per signer)
+        # signer score rollup (sum of cnf per signer for VOUCH only)
         signer_scores = {}
         for e in evi:
+            if e.get("ct") != 0:
+                continue
             sid = e.get("sid")
             if not sid:
                 continue
@@ -662,11 +692,22 @@ def trust(sub_hex: str, limit: int = 500):
         top = sorted(signer_scores.items(), key=lambda kv: kv[1], reverse=True)[:10]
         top_signers = [{"sid": sid, "score": score} for sid, score in top]
 
+        # FLAGGED takes priority over TRUSTED when warn threshold met
+        if warn_s >= 50 and unique_warn_signers >= 2:
+            status = "FLAGGED"
+        elif s >= 100:
+            status = "TRUSTED"
+        else:
+            status = "UNKNOWN"
+
         trust_out[svc_key] = {
-            "status": "TRUSTED" if s >= 100 else "UNKNOWN",
+            "status": status,
             "score": s,
             "threshold": 100,
-            "explain": f"{count} vouch(es), total confidence {s}, from {unique_signers} signer(s)",
+            "warn_score": warn_s,
+            "warn_signers": unique_warn_signers,
+            "flagged": status == "FLAGGED",
+            "explain": f"{count} claim(s), vouch={s}, warn={warn_s}, from {unique_signers} signer(s)",
             "signers": {
                 "unique": unique_signers,
                 "top": top_signers,
@@ -2239,6 +2280,47 @@ def _do_flash_from_file(port: str, file_data: bytes, flash_addr: str, baud: int)
         _flash_running = False
 
 
+def _mt_platform_label(filename: str) -> str:
+    """firmware-esp32s3-2.7.x.zip → 'ESP32-S3'"""
+    n = filename.replace(".zip", "")
+    parts = n.split("-")
+    mapping = {
+        "esp32": "ESP32", "esp32s3": "ESP32-S3", "esp32c3": "ESP32-C3",
+        "esp32c6": "ESP32-C6", "nrf52840": "nRF52840",
+        "rp2040": "RP2040", "rp2350": "RP2350", "stm32": "STM32",
+    }
+    if len(parts) >= 2:
+        return mapping.get(parts[1], parts[1].upper())
+    return filename
+
+
+def _mc_device_label(filename: str) -> str:
+    """Parse: Heltec_E213_room_server-nightly-20260512-hash.bin → 'Heltec E213 · Room Server (merged)'"""
+    name = filename
+    if name.endswith(".bin"):
+        name = name[:-4]
+    merged = name.endswith("-merged")
+    if merged:
+        name = name[:-7]
+    for sep in ("-nightly", "-release", "-stable", "-dev"):
+        idx = name.find(sep)
+        if idx >= 0:
+            name = name[:idx]
+            break
+    variants = ("room_server", "repeater", "client", "router", "sensor")
+    variant = None
+    for v in variants:
+        if name.endswith("_" + v):
+            variant = v.replace("_", " ").title()
+            name = name[: -(len(v) + 1)]
+            break
+    device = name.replace("_", " ")
+    label = f"{device} · {variant}" if variant else device
+    if merged:
+        label += "  [full flash]"
+    return label
+
+
 @app.get("/flash/ports")
 def flash_ports():
     ports = []
@@ -2269,34 +2351,138 @@ def flash_releases(target: str):
     repo = repos.get(target)
     if not repo:
         return JSONResponse({"ok": False, "error": "unknown target"}, status_code=400)
-    url = f"https://api.github.com/repos/{repo}/releases?per_page=10"
+    url = f"https://api.github.com/repos/{repo}/releases?per_page=30"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "rcpCodex/1.0"})
         with urllib.request.urlopen(req, timeout=10) as r:
             releases = json.loads(r.read())
         out = []
         for rel in releases:
+            prerelease = rel.get("prerelease", True)
             if target == "meshtastic":
-                # Firmware zips — exclude debug builds and source archives
+                ver = rel["tag_name"].lstrip("v")
+                manifest_url = (
+                    f"https://github.com/meshtastic/firmware/releases/download/"
+                    f"{rel['tag_name']}/firmware-{ver}.json"
+                )
+                # Include zip assets for info, but boards come from manifest
                 assets = [
-                    {"name": a["name"], "url": a["browser_download_url"]}
+                    {
+                        "name": a["name"],
+                        "display_name": _mt_platform_label(a["name"]),
+                        "url": a["browser_download_url"],
+                    }
                     for a in rel.get("assets", [])
                     if a["name"].endswith(".zip")
                     and "firmware" in a["name"]
                     and "debug" not in a["name"]
                     and not a["name"].endswith("-src.zip")
                 ]
+                out.append({
+                    "tag": rel["tag_name"],
+                    "name": rel.get("name", ""),
+                    "prerelease": prerelease,
+                    "manifest_url": manifest_url,
+                    "assets": assets,
+                })
             else:
-                # Meshcore nightly — .bin files only
                 assets = [
-                    {"name": a["name"], "url": a["browser_download_url"]}
+                    {
+                        "name": a["name"],
+                        "display_name": _mc_device_label(a["name"]),
+                        "url": a["browser_download_url"],
+                    }
                     for a in rel.get("assets", [])
                     if a["name"].endswith(".bin")
+                    and "-merged" not in a["name"]  # separate merged from regular
                 ]
-            out.append({"tag": rel["tag_name"], "name": rel.get("name", ""), "assets": assets})
+                # Also include merged bins grouped after regulars
+                merged_assets = [
+                    {
+                        "name": a["name"],
+                        "display_name": _mc_device_label(a["name"]),
+                        "url": a["browser_download_url"],
+                    }
+                    for a in rel.get("assets", [])
+                    if a["name"].endswith("-merged.bin")
+                ]
+                out.append({
+                    "tag": rel["tag_name"],
+                    "name": rel.get("name", ""),
+                    "prerelease": prerelease,
+                    "assets": assets + merged_assets,
+                })
         return {"ok": True, "releases": out}
     except Exception as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+
+@app.get("/flash/meshtastic/{tag}/boards")
+def flash_mt_boards(tag: str):
+    version = tag.lstrip("v")
+    BASE = f"https://github.com/meshtastic/firmware/releases/download/{tag}"
+    ESP32_PLATFORMS = {"esp32", "esp32s3", "esp32c3", "esp32c6"}
+    PLATFORM_LABELS = {
+        "esp32": "ESP32", "esp32s3": "ESP32-S3",
+        "esp32c3": "ESP32-C3", "esp32c6": "ESP32-C6",
+    }
+
+    def _fetch_manifest(t: str, v: str):
+        url = (
+            f"https://github.com/meshtastic/firmware/releases/download/"
+            f"{t}/firmware-{v}.json"
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "rcpCodex/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read())
+
+    # Stable releases don't ship a manifest; fall back to the most-recent pre-release manifest
+    manifest = None
+    try:
+        manifest = _fetch_manifest(tag, version)
+    except Exception:
+        pass
+
+    if manifest is None:
+        try:
+            api_url = "https://api.github.com/repos/meshtastic/firmware/releases?per_page=10"
+            req = urllib.request.Request(api_url, headers={"User-Agent": "rcpCodex/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                releases = json.loads(r.read())
+            for rel in releases:
+                if not rel.get("prerelease"):
+                    continue
+                try:
+                    rv = rel["tag_name"].lstrip("v")
+                    manifest = _fetch_manifest(rel["tag_name"], rv)
+                    break
+                except Exception:
+                    continue
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    if manifest is None:
+        return JSONResponse({"ok": False, "error": "Could not fetch board manifest"}, status_code=502)
+
+    boards = []
+    for t in manifest.get("targets", []):
+        board = t["board"]
+        platform = t.get("platform", "")
+        if platform not in ESP32_PLATFORMS:
+            continue
+        plabel = PLATFORM_LABELS.get(platform, platform.upper())
+        display = board.replace("-", " ").title() + f"  [{plabel}]"
+        bin_url = f"{BASE}/firmware-{board}-{version}.bin"
+        boards.append({
+            "board": board,
+            "platform": platform,
+            "platform_label": plabel,
+            "display_name": display,
+            "url": bin_url,
+            "flash_addr": "0x10000",
+        })
+    boards.sort(key=lambda b: b["board"])
+    return {"ok": True, "boards": boards, "version": version}
 
 
 @app.post("/flash/start")
@@ -2332,6 +2518,264 @@ def flash_output(since: int = Query(0)):
 def flash_status():
     return {"ok": True, "running": _flash_running, "lines": len(_flash_lines)}
 
+
+# ---------------------------------------------------------------------------
+# Operator identity
+# ---------------------------------------------------------------------------
+
+@app.get("/operator/identity")
+def get_operator_identity():
+    kid = operator_identity.get_operator_kid()
+    pub = operator_identity.get_operator_pub_bytes()
+    if kid is None or pub is None:
+        return JSONResponse({"ok": False, "error": "not_initialised"}, status_code=503)
+    kam_row = keyring_store.get_kam_row(kid)
+    label = kam_row.get("label") if kam_row else None
+    return {
+        "ok": True,
+        "kid": kid.hex(),
+        "pk_hex": pub.hex(),
+        "label": label,
+        "it": 2,  # OPERATOR
+    }
+
+
+# ---------------------------------------------------------------------------
+# TAM issuance
+# ---------------------------------------------------------------------------
+
+class TamIssueIn(BaseModel):
+    sub_hex: str
+    claim_type: int = 0          # 0=VOUCH, 5=WARN, 4=REVOKE
+    confidence: int = 75         # 0-100
+    note: str = ""               # max 80 chars
+    scope: int = 0               # 0=LOCAL, 1=CLUSTER, 2=REGIONAL
+    expiry_hours: int = 720      # default 30 days
+
+
+@app.post("/tam/issue")
+def tam_issue(payload: TamIssueIn):
+    priv = operator_identity.get_operator_priv()
+    if priv is None:
+        return JSONResponse({"ok": False, "error": "operator_not_ready"}, status_code=503)
+
+    try:
+        sub = bytes.fromhex(payload.sub_hex)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_sub_hex"}, status_code=400)
+
+    if payload.claim_type not in (0, 4, 5):
+        return JSONResponse({"ok": False, "error": "invalid_claim_type (use 0=VOUCH,4=REVOKE,5=WARN)"}, status_code=400)
+
+    confidence = max(0, min(100, int(payload.confidence)))
+    note = payload.note[:80] if payload.note else None
+    expires_in_sec = max(3600, int(payload.expiry_hours) * 3600)
+    scope = max(0, min(4, int(payload.scope)))
+
+    tam = sign_tam(
+        priv,
+        scope=scope,
+        claim_type=payload.claim_type,
+        subject_id=sub,
+        confidence=confidence,
+        expires_in_sec=expires_in_sec,
+        note=note or None,
+    )
+    tam_store.put(tam)
+
+    # Auto-push to relay if configured and scope > LOCAL
+    relay_url = _fed_config.get("relay_url", "")
+    if relay_url and scope > 0:
+        try:
+            blob = tam.encode()
+            _requests.post(
+                relay_url.rstrip("/") + "/relay/tams",
+                data=blob,
+                headers={"Content-Type": "application/cbor"},
+                timeout=5,
+            )
+        except Exception:
+            pass
+
+    return {"ok": True, "tam_id": tam.id.hex()}
+
+
+# ---------------------------------------------------------------------------
+# Federation relay — this panel acts as a relay for others
+# ---------------------------------------------------------------------------
+
+@app.post("/relay/tams")
+async def relay_tams_receive(request: Request):
+    """Accept a raw CBOR TAM blob, validate sig, store if valid."""
+    body = await request.body()
+    try:
+        tam = TAM.decode(body)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"decode_failed: {e}"}, status_code=400)
+
+    # Verify signature: look up signer's pubkey from keyring
+    pub_key = keyring_store.resolve_pubkey(tam.sid)
+    if pub_key is not None:
+        if not verify_tam(tam, pub_key):
+            return JSONResponse({"ok": False, "error": "bad_signature"}, status_code=400)
+    # If signer unknown, accept tentatively (no pubkey to verify against)
+
+    nowi = int(time.time())
+    if tam.exp < nowi:
+        return JSONResponse({"ok": False, "error": "expired"}, status_code=400)
+
+    tam_store.put(tam)
+    return {"ok": True, "tam_id": tam.id.hex()}
+
+
+@app.get("/relay/tams")
+def relay_tams_serve(since: int = 0, sub: str = "", limit: int = 200):
+    """Serve TAM blobs for federation pull. Returns base64-encoded blobs."""
+    limit = max(1, min(int(limit), 1000))
+    nowi = int(time.time())
+
+    if sub:
+        try:
+            sub_bytes = bytes.fromhex(sub)
+        except Exception:
+            return JSONResponse({"ok": False, "error": "bad_sub_hex"}, status_code=400)
+        rows = tam_store.db.execute(
+            "SELECT id, blob, ts FROM tam WHERE sub=? AND exp >= ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
+            (sub_bytes, nowi, int(since), limit),
+        ).fetchall()
+    else:
+        rows = tam_store.db.execute(
+            "SELECT id, blob, ts FROM tam WHERE exp >= ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
+            (nowi, int(since), limit),
+        ).fetchall()
+
+    items = [{"id": r[0].hex(), "blob_b64": base64.b64encode(r[1]).decode(), "ts": int(r[2])} for r in rows]
+    return {"ok": True, "now": nowi, "items": items}
+
+
+# ---------------------------------------------------------------------------
+# Federation client — this panel syncs with a remote relay
+# ---------------------------------------------------------------------------
+
+class FedConfigIn(BaseModel):
+    relay_url: str = ""
+    auto_sync_minutes: int = 30
+
+
+@app.get("/federation/config")
+def federation_config_get():
+    return {"ok": True, "config": dict(_fed_config)}
+
+
+@app.put("/federation/config")
+def federation_config_put(payload: FedConfigIn):
+    _fed_config["relay_url"] = payload.relay_url.strip()
+    _fed_config["auto_sync_minutes"] = max(1, int(payload.auto_sync_minutes))
+    return {"ok": True, "config": dict(_fed_config)}
+
+
+def _sync_from_relay(relay_url: str, since: int = 0) -> tuple[int, str]:
+    """Pull TAMs from relay. Returns (count_stored, error_msg)."""
+    try:
+        resp = _requests.get(
+            relay_url.rstrip("/") + "/relay/tams",
+            params={"since": since, "limit": 500},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:
+        return 0, str(e)
+
+    stored = 0
+    for item in data.get("items", []):
+        try:
+            blob = base64.b64decode(item["blob_b64"])
+            tam = TAM.decode(blob)
+            nowi = int(time.time())
+            if tam.exp < nowi:
+                continue
+            pub_key = keyring_store.resolve_pubkey(tam.sid)
+            if pub_key is not None and not verify_tam(tam, pub_key):
+                continue  # bad sig — drop silently
+            tam_store.put(tam)
+            stored += 1
+        except Exception:
+            continue
+
+    return stored, ""
+
+
+@app.post("/federation/sync")
+def federation_sync():
+    relay_url = _fed_config.get("relay_url", "")
+    if not relay_url:
+        return JSONResponse({"ok": False, "error": "no_relay_configured"}, status_code=400)
+    since = _fed_status.get("last_sync_ts", 0)
+    count, err = _sync_from_relay(relay_url, since)
+    nowi = int(time.time())
+    _fed_status["last_sync_ts"] = nowi
+    _fed_status["last_error"] = err
+    _fed_status["ok"] = not bool(err)
+    return {"ok": True, "stored": count, "error": err, "now": nowi}
+
+
+@app.post("/federation/push/{tam_id}")
+def federation_push(tam_id: str):
+    relay_url = _fed_config.get("relay_url", "")
+    if not relay_url:
+        return JSONResponse({"ok": False, "error": "no_relay_configured"}, status_code=400)
+    try:
+        msg_id = bytes.fromhex(tam_id)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "bad_tam_id"}, status_code=400)
+    blob = tam_store.get_blob(msg_id)
+    if blob is None:
+        return JSONResponse({"ok": False, "error": "tam_not_found"}, status_code=404)
+    try:
+        resp = _requests.post(
+            relay_url.rstrip("/") + "/relay/tams",
+            data=blob,
+            headers={"Content-Type": "application/cbor"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+    return {"ok": True}
+
+
+@app.get("/federation/status")
+def federation_status():
+    nowi = int(time.time())
+    return {
+        "ok": True,
+        "relay_url": _fed_config.get("relay_url", ""),
+        "auto_sync_minutes": _fed_config.get("auto_sync_minutes", 30),
+        "last_sync_ts": _fed_status.get("last_sync_ts", 0),
+        "last_error": _fed_status.get("last_error", ""),
+        "healthy": _fed_status.get("ok", True),
+        "now": nowi,
+    }
+
+
+async def _federation_sync_loop():
+    while True:
+        minutes = _fed_config.get("auto_sync_minutes", 30)
+        await asyncio.sleep(minutes * 60)
+        relay_url = _fed_config.get("relay_url", "")
+        if relay_url:
+            since = _fed_status.get("last_sync_ts", 0)
+            count, err = await asyncio.to_thread(_sync_from_relay, relay_url, since)
+            nowi = int(time.time())
+            _fed_status["last_sync_ts"] = nowi
+            _fed_status["last_error"] = err
+            _fed_status["ok"] = not bool(err)
+
+
+# ---------------------------------------------------------------------------
+# Root
+# ---------------------------------------------------------------------------
 
 @app.get("/", response_class=HTMLResponse)
 def index():

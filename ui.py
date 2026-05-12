@@ -13,8 +13,9 @@ UI_HTML = r"""<!doctype html>
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th, td { text-align: left; padding: 6px; border-bottom: 1px solid #eee; vertical-align: top; }
     .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #ccc; font-size: 11px; }
-    .TRUSTED { border-color: #3aa655; }
-    .UNKNOWN { border-color: #999; }
+    .TRUSTED { border-color: #3aa655; color: #2a8b45; }
+    .UNKNOWN { border-color: #999; color: #666; }
+    .FLAGGED { border-color: #cc7700; color: #cc7700; background: rgba(204,119,0,.06); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
     .muted { color: #666; }
     .link { cursor: pointer; text-decoration: underline; text-decoration-style: dotted; }
@@ -137,10 +138,22 @@ UI_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<div class="card" style="margin-top:8px; padding:10px 14px; display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+  <div>
+    <div style="font-size:13px; font-weight:600;">Federation Relay</div>
+    <div class="muted" style="font-size:12px;">Share trust data with other panels</div>
+  </div>
+  <input id="fedRelayUrl" placeholder="https://other-panel/…" style="flex:1; min-width:200px; padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <button id="fedSaveBtn">Save</button>
+  <button id="fedSyncBtn">Sync now</button>
+  <div id="fedStatus" class="muted" style="font-size:12px;"></div>
+</div>
+
 <div class="layout" style="margin-top:12px;">
     <div class="row">
       <div class="card">
         <h2>Subjects</h2>
+        <div id="trustTierSummary" style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap;"></div>
         <div class="muted" style="margin-bottom:8px;">Identity / trust subjects. Falls back to live nodes when trust data is not yet present.</div>
   <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
     <input id="q" placeholder="Search (id, label, zone)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
@@ -315,7 +328,17 @@ UI_HTML = r"""<!doctype html>
 <div class="main-panel" id="panel-flash" style="display:none; margin-top:12px;">
   <div class="card">
     <h2 style="margin:0 0 4px 0;">⚡ Flash Radio Firmware</h2>
-    <div class="muted" style="margin-bottom:14px; font-size:12px;">Flash Meshtastic or Meshcore firmware directly — works with any browser. Flashing runs server-side via esptool on the connected USB radio.</div>
+    <div class="muted" style="margin-bottom:10px; font-size:12px;">Flash firmware directly from this control panel — no Chrome required. Flashing runs server-side on the Pi via esptool.</div>
+
+    <!-- DFU / bootloader guidance -->
+    <div style="background:#e8f4fd; border:1px solid #90caf9; border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:12px;">
+      <b>Before flashing:</b> most ESP32 radios need to be put in bootloader mode first.
+      Hold the <b>BOOT / PRG / USER</b> button on the radio, plug in USB while holding it, then release.
+      T-Beam users: hold the power button during USB connection.
+      Heltec V3: hold the USER button while pressing RST, or use the reset button sequence.
+      The device will appear as a serial port once in bootloader mode — click <b>Scan</b> to detect it.
+    </div>
+
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
       <div>
         <div class="kv">
@@ -324,32 +347,53 @@ UI_HTML = r"""<!doctype html>
             <select id="flash_port" style="flex:1; padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;"><option value="">— select port —</option></select>
             <button class="btn" id="flash_scan_ports" style="white-space:nowrap;">Scan</button>
           </div>
-          <span class="muted">Target</span>
+
+          <span class="muted">Firmware</span>
           <div style="display:flex; gap:6px;" id="flash_target_btns">
             <button class="mesh-fab-tab active" data-ftarget="meshtastic" style="white-space:nowrap;">📡 Meshtastic</button>
             <button class="mesh-fab-tab" data-ftarget="meshcore" style="white-space:nowrap;">🧩 Meshcore</button>
           </div>
+
           <span class="muted">Release</span>
-          <select id="flash_release" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;"><option value="">— loading releases —</option></select>
-          <span class="muted">Asset (.bin)</span>
-          <select id="flash_asset" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;"><option value="">— pick a release first —</option></select>
+          <select id="flash_release" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;"><option value="">— loading —</option></select>
+          <div id="flash_stability_note" style="display:none; font-size:11px; padding:6px 10px; border-radius:8px; margin-top:2px;"></div>
+
+          <span class="muted">Your Device</span>
+          <div id="flash_board_search_wrap" style="display:none; margin-bottom:4px;">
+            <input id="flash_board_search" placeholder="Search (e.g. heltec v3, tbeam, t-echo)…" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
+            <div id="flash_board_count" class="muted" style="font-size:11px; margin-top:3px;"></div>
+          </div>
+          <select id="flash_asset" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;"><option value="">— select release first —</option></select>
+          <div id="flash_asset_note" class="muted" style="font-size:11px; margin-top:2px; display:none;"></div>
+
           <span class="muted">Or upload .bin</span>
           <input type="file" id="flash_file" accept=".bin" style="font-size:12px; width:100%;" />
-          <span class="muted">Flash address</span>
-          <input id="flash_addr" value="0x0" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;" />
-          <span class="muted">Baud rate</span>
-          <select id="flash_baud" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
-            <option value="460800" selected>460800 (recommended)</option>
-            <option value="921600">921600</option>
-            <option value="115200">115200 (safe fallback)</option>
-          </select>
         </div>
-        <button id="flash_start_btn" style="width:100%; margin-top:12px; padding:9px; background:#1a1a2e; color:white; border:1px solid #1a1a2e; border-radius:10px; font-size:13px; cursor:pointer;">⚡ Flash Now</button>
+
+        <!-- Advanced settings (collapsed by default) -->
+        <details style="margin-top:10px; font-size:12px;">
+          <summary style="cursor:pointer; color:#555; padding:4px 0; user-select:none;">Advanced settings</summary>
+          <div class="kv" style="margin-top:8px;">
+            <span class="muted">Flash address</span>
+            <div>
+              <input id="flash_addr" value="0x10000" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;" />
+              <div class="muted" style="font-size:11px; margin-top:3px;">Auto-set when you pick a device. App-only: 0x10000 · Meshcore full flash: 0x0</div>
+            </div>
+            <span class="muted">Baud rate</span>
+            <select id="flash_baud" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+              <option value="460800" selected>460800 (recommended)</option>
+              <option value="921600">921600 (fast)</option>
+              <option value="115200">115200 (safe fallback)</option>
+            </select>
+          </div>
+        </details>
+
+        <button id="flash_start_btn" style="width:100%; margin-top:12px; padding:10px; background:#1a1a2e; color:white; border:none; border-radius:10px; font-size:13px; cursor:pointer; font-weight:500;">⚡ Flash Now</button>
         <div id="flash_status" class="muted" style="margin-top:8px; font-size:12px;"></div>
       </div>
       <div>
         <div class="muted" style="margin-bottom:6px; font-size:12px;">esptool output</div>
-        <pre id="flash_output" style="height:360px; overflow-y:auto; font-size:11px; background:#1a1a2e; color:#e8e8e8; border:1px solid #333; border-radius:10px; padding:10px; margin:0; white-space:pre-wrap; word-break:break-all;"></pre>
+        <pre id="flash_output" style="height:400px; overflow-y:auto; font-size:11px; background:#1a1a2e; color:#e8e8e8; border:1px solid #333; border-radius:10px; padding:10px; margin:0; white-space:pre-wrap; word-break:break-all;"></pre>
       </div>
     </div>
   </div>
@@ -378,6 +422,8 @@ let GPS_LAYER = null;
 let GPS_FIRST_FIT = true;
 let SUBJECTS_PAGE = 1;
 let MESH_VIEW_MODE = "directory"; // "directory" | "heard"
+let NODE_TRUST_MAP = {};  // idHex -> "TRUSTED"|"UNKNOWN"|"FLAGGED"
+let OPERATOR_KID = null;  // this panel's operator key id (hex)
 
 const SUBJECTS_PAGE_SIZE = 15;
 
@@ -866,10 +912,19 @@ async function fetchPath(toIdHex) {
   const deg = degFor(idHex);
   const r = isCenter ? 18 : 14;
 
+  // Trust-based node color
+  const trustStatus = NODE_TRUST_MAP[idHex] || "UNKNOWN";
+  const nodeColor = trustStatus === "TRUSTED" ? "rgb(58,166,85)"
+                  : trustStatus === "FLAGGED" ? "rgb(204,119,0)"
+                  : "rgb(255,255,255)";
+  const nodeFillOpacity = (trustStatus === "TRUSTED" || trustStatus === "FLAGGED") ? "0.25" : "0.10";
+  const nodeStroke = nodeColor;
+
   // glow strength: 0..1
   const glow = Math.min(1, deg / 6);
   const haloR = r + 6 + glow * 10;
   const haloOpacity = (0.10 + glow * 0.25).toFixed(3);
+  const haloColor = trustStatus === "TRUSTED" ? "rgb(58,166,85)" : trustStatus === "FLAGGED" ? "rgb(204,119,0)" : "rgb(80,160,255)";
 
   const isTarget = (MESH_TARGET === idHex);
 
@@ -879,12 +934,12 @@ async function fetchPath(toIdHex) {
 
       <!-- halo -->
       <circle cx="${p.x}" cy="${p.y}" r="${haloR}"
-              fill="rgb(80,160,255)" fill-opacity="${haloOpacity}" stroke="none" />
+              fill="${haloColor}" fill-opacity="${haloOpacity}" stroke="none" />
 
       <!-- core -->
       <circle cx="${p.x}" cy="${p.y}" r="${r}"
-              fill="rgb(255,255,255)" fill-opacity="0.10"
-              stroke="rgb(255,255,255)" stroke-opacity="0.35" stroke-width="1.5" />
+              fill="${nodeColor}" fill-opacity="${nodeFillOpacity}"
+              stroke="${nodeStroke}" stroke-opacity="0.55" stroke-width="1.5" />
 
       <!-- selected ring -->
       ${isTarget ? `
@@ -1093,6 +1148,24 @@ async function loadAll() {
   wireDrawerAutoPause();
   syncMeshModeFromUI();
 
+  // Load operator identity for vouch/warn/revoke UI
+  try {
+    const opId = await fetch(API + "/operator/identity").then(r => r.json());
+    if (opId.ok) OPERATOR_KID = opId.kid;
+  } catch (e) {
+    console.warn("operator identity load failed", e);
+  }
+
+  // Load federation config
+  try {
+    const fc = await fetch(API + "/federation/config").then(r => r.json());
+    if (fc.ok && fc.config.relay_url) {
+      const inp = document.getElementById("fedRelayUrl");
+      if (inp) inp.value = fc.config.relay_url;
+    }
+    updateFedStatus();
+  } catch (e) {}
+
   try {
     const health = await fetch(API + "/health").then(r => r.json());
     document.getElementById("status").textContent =
@@ -1161,10 +1234,30 @@ async function refreshSubjects() {
 
     const data = await res.json();
     SUBJECTS = data.items || [];
+
+    // Populate trust map for graph coloring
+    NODE_TRUST_MAP = {};
+    for (const it of SUBJECTS) {
+      if (it.sub) NODE_TRUST_MAP[it.sub] = it.best_status || "UNKNOWN";
+    }
+
     renderSubjects();
+    renderTierSummary();
   } catch (e) {
     console.warn("refreshSubjects failed", e);
   }
+}
+
+function renderTierSummary() {
+  const el = document.getElementById("trustTierSummary");
+  if (!el) return;
+  const counts = { TRUSTED: 0, UNKNOWN: 0, FLAGGED: 0 };
+  for (const it of SUBJECTS) counts[it.best_status] = (counts[it.best_status] || 0) + 1;
+  el.innerHTML = [
+    counts.TRUSTED ? `<span class="pill TRUSTED">✓ ${counts.TRUSTED} trusted</span>` : "",
+    counts.FLAGGED ? `<span class="pill FLAGGED">⚠ ${counts.FLAGGED} flagged</span>` : "",
+    `<span class="pill UNKNOWN">${counts.UNKNOWN} unknown</span>`,
+  ].filter(Boolean).join(" ");
 }
 
 let RCP_NODES = [];
@@ -1342,11 +1435,10 @@ function renderMeshDirectory() {
     `;
   }).join("");
 
-  host.querySelectorAll("[data-meshnode]").forEach(el => {
+  host.querySelectorAll("[data-meshnode]").forEach((el, idx) => {
     el.addEventListener("click", () => {
       pauseAuto();
-      const nodeNum = el.getAttribute("data-meshnode");
-      // openMeshNode(nodeNum);
+      showMeshNodeCard(items[idx]);
     });
   });
 }
@@ -2365,6 +2457,52 @@ const miniMesh = `
     <div>${evtRows}</div>
 
     <div class="sep"></div>
+    <h2 style="font-size:14px;margin:0 0 8px 0;">Trust actions</h2>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+      <button id="btnVouch" class="btn" style="border-color:#3aa655; color:#2a8b45;">+ Vouch</button>
+      <button id="btnWarn" class="btn" style="border-color:#cc7700; color:#cc7700;">! Warn</button>
+      ${about.some(t => t.sid === OPERATOR_KID && t.ct === 0)
+        ? `<button id="btnRevoke" class="btn" style="border-color:#cc0000; color:#cc0000;">✕ Revoke my vouch</button>`
+        : ""}
+    </div>
+
+    <div id="vouchForm" style="display:none; padding:10px; border:1px solid rgba(58,166,85,.3); border-radius:10px; margin-bottom:8px; background:rgba(58,166,85,.04);">
+      <div class="muted" style="margin-bottom:6px; font-size:12px;">Issue a VOUCH for this node</div>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <label style="font-size:12px;">Confidence: <span id="vouchConfVal">75</span>%
+          <input id="vouchConf" type="range" min="10" max="100" value="75" style="width:100%; margin-top:4px;" oninput="document.getElementById('vouchConfVal').textContent=this.value" />
+        </label>
+        <input id="vouchNote" placeholder="Note (optional, max 80 chars)" maxlength="80" style="padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;" />
+        <select id="vouchExpiry" style="padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;">
+          <option value="168">Expires in 7 days</option>
+          <option value="720" selected>Expires in 30 days</option>
+          <option value="2160">Expires in 90 days</option>
+          <option value="8760">Expires in 1 year</option>
+        </select>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button id="vouchSubmit" class="btn" style="border-color:#3aa655; color:#2a8b45;">Submit vouch</button>
+          <div id="vouchMsg" class="muted" style="font-size:12px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="warnForm" style="display:none; padding:10px; border:1px solid rgba(204,119,0,.3); border-radius:10px; margin-bottom:8px; background:rgba(204,119,0,.04);">
+      <div class="muted" style="margin-bottom:6px; font-size:12px;">Issue a WARN for this node (requires ≥2 unique warn signers to become FLAGGED)</div>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <input id="warnNote" placeholder="Reason (required, max 80 chars)" maxlength="80" style="padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;" />
+        <select id="warnExpiry" style="padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;">
+          <option value="168">Expires in 7 days</option>
+          <option value="720" selected>Expires in 30 days</option>
+          <option value="2160">Expires in 90 days</option>
+        </select>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button id="warnSubmit" class="btn" style="border-color:#cc7700; color:#cc7700;">Submit warning</button>
+          <div id="warnMsg" class="muted" style="font-size:12px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sep"></div>
     <h2 style="font-size:14px;margin:0 0 6px 0;">Mini mesh</h2>
     <div>${miniMesh}</div>
 
@@ -2454,6 +2592,81 @@ if (btn) {
       btn.textContent = "(copied)";
       setTimeout(() => btn.textContent = "(copy)", 800);
     } catch {}
+  });
+}
+
+// Vouch/warn/revoke wiring
+const vouchBtn = body.querySelector("#btnVouch");
+const warnBtn = body.querySelector("#btnWarn");
+const revokeBtn = body.querySelector("#btnRevoke");
+const vouchForm = body.querySelector("#vouchForm");
+const warnForm = body.querySelector("#warnForm");
+
+if (vouchBtn && vouchForm) {
+  vouchBtn.addEventListener("click", () => {
+    vouchForm.style.display = vouchForm.style.display === "none" ? "block" : "none";
+    if (warnForm) warnForm.style.display = "none";
+  });
+}
+
+if (warnBtn && warnForm) {
+  warnBtn.addEventListener("click", () => {
+    warnForm.style.display = warnForm.style.display === "none" ? "block" : "none";
+    if (vouchForm) vouchForm.style.display = "none";
+  });
+}
+
+const vouchSubmit = body.querySelector("#vouchSubmit");
+if (vouchSubmit) {
+  vouchSubmit.addEventListener("click", async () => {
+    const msg = body.querySelector("#vouchMsg");
+    const note = body.querySelector("#vouchNote")?.value.trim() || "";
+    const conf = Number(body.querySelector("#vouchConf")?.value || 75);
+    const expiry = Number(body.querySelector("#vouchExpiry")?.value || 720);
+    msg.textContent = "Submitting…";
+    const res = await fetch(API + "/tam/issue", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ sub_hex: idHex, claim_type: 0, confidence: conf, note, expiry_hours: expiry }),
+    }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+    if (!res.ok) { msg.textContent = "Error: " + (res.error || "unknown"); return; }
+    msg.textContent = "Vouched! Refreshing…";
+    await openNode(idHex);
+    await refreshSubjects();
+  });
+}
+
+const warnSubmit = body.querySelector("#warnSubmit");
+if (warnSubmit) {
+  warnSubmit.addEventListener("click", async () => {
+    const msg = body.querySelector("#warnMsg");
+    const note = body.querySelector("#warnNote")?.value.trim() || "";
+    const expiry = Number(body.querySelector("#warnExpiry")?.value || 720);
+    if (!note) { msg.textContent = "Reason is required."; return; }
+    msg.textContent = "Submitting…";
+    const res = await fetch(API + "/tam/issue", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ sub_hex: idHex, claim_type: 5, confidence: 75, note, expiry_hours: expiry }),
+    }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+    if (!res.ok) { msg.textContent = "Error: " + (res.error || "unknown"); return; }
+    msg.textContent = "Warning issued! Refreshing…";
+    await openNode(idHex);
+    await refreshSubjects();
+  });
+}
+
+if (revokeBtn) {
+  revokeBtn.addEventListener("click", async () => {
+    if (!confirm("Revoke your vouch for this node?")) return;
+    const res = await fetch(API + "/tam/issue", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ sub_hex: idHex, claim_type: 4, confidence: 100, expiry_hours: 720 }),
+    }).then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+    if (!res.ok) { alert("Revoke failed: " + (res.error || "unknown")); return; }
+    await openNode(idHex);
+    await refreshSubjects();
   });
 }
 
@@ -2775,8 +2988,9 @@ document.querySelectorAll(".main-tab").forEach(btn => {
     if (tab === "mesh") {
       renderGpsMap();
     }
-    if (tab === "flash" && !document.getElementById("flash_port").options.length > 1) {
+    if (tab === "flash") {
       flashScanPorts();
+      if (!FLASH_RELEASES.length) flashLoadReleases(FLASH_TARGET);
     }
   });
 });
@@ -2787,18 +3001,25 @@ document.querySelectorAll(".main-tab").forEach(btn => {
 let FLASH_TARGET = "meshtastic";
 let FLASH_POLL_IV = null;
 let FLASH_OFFSET = 0;
+let FLASH_RELEASES = [];
+let FLASH_ALL_BOARDS = [];
 
 document.querySelectorAll("#flash_target_btns .mesh-fab-tab").forEach(btn => {
   btn.addEventListener("click", async () => {
     document.querySelectorAll("#flash_target_btns .mesh-fab-tab").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
     FLASH_TARGET = btn.dataset.ftarget || "meshtastic";
+    document.getElementById("flash_board_search_wrap").style.display = "none";
+    document.getElementById("flash_stability_note").style.display = "none";
+    document.getElementById("flash_asset_note").style.display = "none";
     await flashLoadReleases(FLASH_TARGET);
   });
 });
 
 document.getElementById("flash_scan_ports")?.addEventListener("click", flashScanPorts);
 document.getElementById("flash_release")?.addEventListener("change", flashReleaseChanged);
+document.getElementById("flash_board_search")?.addEventListener("input", flashFilterBoards);
+document.getElementById("flash_asset")?.addEventListener("change", flashAssetChanged);
 document.getElementById("flash_start_btn")?.addEventListener("click", flashStart);
 
 async function flashScanPorts() {
@@ -2809,10 +3030,13 @@ async function flashScanPorts() {
     (d.ports || []).forEach(p => {
       const o = document.createElement("option");
       o.value = p.port;
-      o.textContent = `${p.port}  ${p.desc}`;
+      o.textContent = `${p.port}  —  ${p.desc}`;
       sel.appendChild(o);
     });
     if ((d.ports || []).length === 1) sel.value = d.ports[0].port;
+    if (!(d.ports || []).length) {
+      document.getElementById("flash_status").textContent = "No serial ports found. Is the radio plugged in?";
+    }
   } catch(e) {
     console.error("flashScanPorts:", e);
   }
@@ -2821,45 +3045,183 @@ async function flashScanPorts() {
 async function flashLoadReleases(target) {
   const sel = document.getElementById("flash_release");
   sel.innerHTML = '<option value="">— loading releases —</option>';
-  document.getElementById("flash_asset").innerHTML = '<option value="">— pick a release first —</option>';
+  document.getElementById("flash_asset").innerHTML = '<option value="">— select release first —</option>';
+  document.getElementById("flash_board_search_wrap").style.display = "none";
+  document.getElementById("flash_stability_note").style.display = "none";
+  FLASH_RELEASES = [];
+  FLASH_ALL_BOARDS = [];
   try {
     const d = await fetch(`${API}/flash/${target}/releases`).then(r => r.json());
+    FLASH_RELEASES = d.releases || [];
     sel.innerHTML = '<option value="">— select release —</option>';
-    (d.releases || []).forEach(rel => {
-      const o = document.createElement("option");
-      o.value = JSON.stringify(rel.assets);
-      o.textContent = rel.tag + (rel.name ? `  —  ${rel.name}` : "");
-      sel.appendChild(o);
-    });
+    const stable = FLASH_RELEASES.filter(r => !r.prerelease);
+    const pre    = FLASH_RELEASES.filter(r =>  r.prerelease);
+    if (stable.length) {
+      const og = document.createElement("optgroup");
+      og.label = "✅  Stable Releases";
+      stable.forEach(rel => {
+        const o = document.createElement("option");
+        o.value = rel.tag;
+        o.textContent = rel.tag + (rel.name ? "  —  " + rel.name : "");
+        og.appendChild(o);
+      });
+      sel.appendChild(og);
+    }
+    if (pre.length) {
+      const og = document.createElement("optgroup");
+      og.label = target === "meshcore" ? "🌙  Nightly Builds" : "⚠️  Beta / Pre-release";
+      pre.forEach(rel => {
+        const o = document.createElement("option");
+        o.value = rel.tag;
+        o.textContent = rel.tag + (rel.name ? "  —  " + rel.name : "");
+        og.appendChild(o);
+      });
+      sel.appendChild(og);
+    }
+    // Auto-select first stable, else first pre
+    if (stable.length) { sel.value = stable[0].tag; await flashReleaseChanged(); }
+    else if (pre.length) { sel.value = pre[0].tag; await flashReleaseChanged(); }
   } catch(e) {
     sel.innerHTML = '<option value="">— error loading releases —</option>';
+    console.error("flashLoadReleases:", e);
   }
 }
 
-function flashReleaseChanged() {
-  const sel = document.getElementById("flash_release");
+async function flashReleaseChanged() {
+  const sel  = document.getElementById("flash_release");
+  const note = document.getElementById("flash_stability_note");
+  const searchWrap = document.getElementById("flash_board_search_wrap");
+  const assetSel   = document.getElementById("flash_asset");
+
+  assetSel.innerHTML = '<option value="">— loading —</option>';
+  searchWrap.style.display = "none";
+  document.getElementById("flash_board_search").value = "";
+  note.style.display = "none";
+
+  const tag = sel.value;
+  if (!tag) {
+    assetSel.innerHTML = '<option value="">— select release first —</option>';
+    return;
+  }
+
+  const rel = FLASH_RELEASES.find(r => r.tag === tag);
+  if (!rel) return;
+
+  // Stability banner
+  if (rel.prerelease) {
+    const msg = FLASH_TARGET === "meshcore"
+      ? "🌙 Nightly build — may be unstable. Recommended for testing or if you know your device."
+      : "⚠️ Beta / pre-release — may contain bugs. Use a Stable release for production nodes.";
+    note.textContent = msg;
+    note.style.cssText = "display:block; font-size:11px; padding:6px 10px; border-radius:8px; background:#fff3cd; border:1px solid #ffc107; color:#856404; margin-top:2px;";
+  } else {
+    note.textContent = "✅ Stable release.";
+    note.style.cssText = "display:block; font-size:11px; padding:6px 10px; border-radius:8px; background:#d4edda; border:1px solid #28a745; color:#155724; margin-top:2px;";
+  }
+
+  if (FLASH_TARGET === "meshtastic") {
+    await flashLoadBoards(tag);
+  } else {
+    // Meshcore — populate from stored assets
+    assetSel.innerHTML = '<option value="">— select device —</option>';
+    (rel.assets || []).forEach(a => {
+      const o = document.createElement("option");
+      o.value = a.url;
+      o.textContent = a.display_name || a.name;
+      assetSel.appendChild(o);
+    });
+  }
+}
+
+async function flashLoadBoards(tag) {
+  const assetSel   = document.getElementById("flash_asset");
+  const searchWrap = document.getElementById("flash_board_search_wrap");
+  assetSel.innerHTML = '<option value="">— fetching board list —</option>';
+  searchWrap.style.display = "none";
+  FLASH_ALL_BOARDS = [];
+  try {
+    const d = await fetch(`${API}/flash/meshtastic/${tag}/boards`).then(r => r.json());
+    if (!d.ok) throw new Error(d.error || "board fetch failed");
+    FLASH_ALL_BOARDS = d.boards || [];
+    searchWrap.style.display = "";
+    document.getElementById("flash_board_count").textContent = `${FLASH_ALL_BOARDS.length} boards available`;
+    flashFilterBoards();
+  } catch(e) {
+    assetSel.innerHTML = '<option value="">— error fetching boards —</option>';
+    console.error("flashLoadBoards:", e);
+  }
+}
+
+function flashFilterBoards() {
+  const q = (document.getElementById("flash_board_search").value || "").toLowerCase().trim();
   const assetSel = document.getElementById("flash_asset");
-  assetSel.innerHTML = '<option value="">— select asset —</option>';
-  if (!sel.value) return;
-  let assets = [];
-  try { assets = JSON.parse(sel.value); } catch(e) {}
-  assets.forEach(a => {
-    const o = document.createElement("option");
-    o.value = a.url;
-    o.textContent = a.name;
-    assetSel.appendChild(o);
+  const filtered = q
+    ? FLASH_ALL_BOARDS.filter(b =>
+        b.board.toLowerCase().includes(q) ||
+        b.display_name.toLowerCase().includes(q) ||
+        b.platform_label.toLowerCase().includes(q)
+      )
+    : FLASH_ALL_BOARDS;
+
+  assetSel.innerHTML = '<option value="">— select your board —</option>';
+  // Group by platform
+  const platforms = [...new Set(filtered.map(b => b.platform_label))].sort();
+  platforms.forEach(plat => {
+    const og = document.createElement("optgroup");
+    og.label = plat;
+    filtered.filter(b => b.platform_label === plat).forEach(b => {
+      const o = document.createElement("option");
+      o.value = b.url;
+      o.dataset.flashAddr = b.flash_addr;
+      o.textContent = b.display_name;
+      og.appendChild(o);
+    });
+    assetSel.appendChild(og);
   });
+
+  document.getElementById("flash_board_count").textContent =
+    `${filtered.length} of ${FLASH_ALL_BOARDS.length} boards` + (q ? ` matching "${q}"` : "");
+}
+
+function flashAssetChanged() {
+  const sel  = document.getElementById("flash_asset");
+  const opt  = sel.options[sel.selectedIndex];
+  const note = document.getElementById("flash_asset_note");
+  const name = opt?.textContent || "";
+  const addrEl = document.getElementById("flash_addr");
+
+  if (!opt?.value) { note.style.display = "none"; return; }
+
+  // Auto-set flash address
+  if (opt.dataset.flashAddr) {
+    addrEl.value = opt.dataset.flashAddr;
+  } else if (name.includes("[full flash]")) {
+    addrEl.value = "0x0";
+  } else {
+    addrEl.value = "0x10000";
+  }
+
+  // Advisory note
+  if (name.includes("[full flash]")) {
+    note.textContent = "Full flash (bootloader + app combined) — flashes at 0x0. Use this for first-time installs.";
+    note.style.display = "";
+  } else if (FLASH_TARGET === "meshcore" && opt?.value) {
+    note.textContent = "App-only bin. For a first-time install on a stock device, pick the [full flash] variant from the list instead.";
+    note.style.display = "";
+  } else {
+    note.style.display = "none";
+  }
 }
 
 async function flashStart() {
-  const port = document.getElementById("flash_port").value;
+  const port     = document.getElementById("flash_port").value;
   const assetUrl = document.getElementById("flash_asset").value;
-  const file = document.getElementById("flash_file").files[0];
-  const addr = document.getElementById("flash_addr").value || "0x0";
-  const baud = parseInt(document.getElementById("flash_baud").value) || 460800;
+  const file     = document.getElementById("flash_file").files[0];
+  const addr     = document.getElementById("flash_addr").value || "0x0";
+  const baud     = parseInt(document.getElementById("flash_baud").value) || 460800;
 
   if (!port) { alert("Select a serial port first."); return; }
-  if (!assetUrl && !file) { alert("Select a release asset or upload a .bin file."); return; }
+  if (!assetUrl && !file) { alert("Select a device/board or upload a .bin file."); return; }
 
   document.getElementById("flash_output").textContent = "";
   document.getElementById("flash_status").textContent = "Starting flash...";
@@ -2915,6 +3277,48 @@ async function pollFlashOutput() {
     console.error("pollFlashOutput:", e);
   }
 }
+
+// Federation widget
+async function updateFedStatus() {
+  try {
+    const st = await fetch(API + "/federation/status").then(r => r.json());
+    const el = document.getElementById("fedStatus");
+    if (!el) return;
+    if (!st.relay_url) {
+      el.textContent = "No relay configured.";
+      return;
+    }
+    const dot = st.healthy ? "🟢" : "🔴";
+    const ago = st.last_sync_ts > 0 ? `synced ${tsAgo(st.last_sync_ts)}` : "never synced";
+    el.textContent = `${dot} ${ago}${st.last_error ? " · " + st.last_error : ""}`;
+  } catch {}
+}
+
+function tsAgo(ts) {
+  const d = Math.floor(Date.now()/1000) - ts;
+  if (d < 60) return d + "s ago";
+  if (d < 3600) return Math.floor(d/60) + "m ago";
+  return Math.floor(d/3600) + "h ago";
+}
+
+document.getElementById("fedSaveBtn")?.addEventListener("click", async () => {
+  const url = document.getElementById("fedRelayUrl")?.value.trim() || "";
+  await fetch(API + "/federation/config", {
+    method: "PUT",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({ relay_url: url, auto_sync_minutes: 30 }),
+  }).catch(() => {});
+  updateFedStatus();
+});
+
+document.getElementById("fedSyncBtn")?.addEventListener("click", async () => {
+  const el = document.getElementById("fedStatus");
+  if (el) el.textContent = "Syncing…";
+  const res = await fetch(API + "/federation/sync", { method: "POST" })
+    .then(r => r.json()).catch(e => ({ok:false, error:String(e)}));
+  if (el) el.textContent = res.ok ? `Synced: ${res.stored} new TAM(s)` : "Error: " + (res.error || "unknown");
+  if (res.ok) { await refreshSubjects(); }
+});
 
 loadAll();
 startEvents();
