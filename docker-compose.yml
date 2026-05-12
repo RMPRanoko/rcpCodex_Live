@@ -34,3 +34,47 @@ services:
       - "/dev/ttyUSB0:/dev/ttyUSB0"
     volumes:
       - /dev/serial/by-id:/dev/serial/by-id:ro
+
+  rcp-meshcore-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    container_name: rcp-meshcore-agent
+    command: python meshcore_agent.py
+    restart: unless-stopped
+    depends_on:
+      - rcp-app
+    environment:
+      RCP_API: http://rcp-app:8788
+      RCP_MC_ROOM_ID: ops
+      RCP_MC_CHAN: 0
+      # Set RCP_MC_PORT to your Meshcore radio's serial path, e.g.:
+      # RCP_MC_PORT: /dev/serial/by-id/usb-...
+      RCP_MC_RECONNECT_SEC: 5
+      RCP_HTTP_TIMEOUT: 10.0
+      RCP_MC_DIR_EVERY: 30
+      RCP_MC_TEL_EVERY: 30
+    # Uncomment and adjust to match your Meshcore radio device:
+    # devices:
+    #   - "/dev/ttyUSB1:/dev/ttyUSB1"
+    volumes:
+      - /dev/serial/by-id:/dev/serial/by-id:ro
+
+  rcp-reticulum-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    container_name: rcp-reticulum-agent
+    command: python reticulum_agent.py
+    restart: unless-stopped
+    depends_on:
+      - rcp-app
+    environment:
+      RCP_API: http://rcp-app:8788
+      RCP_DB_PATH: /data/rcp.db
+      RCP_LXMF_ROOM_ID: ops
+      RCP_LXMF_DISPLAY_NAME: RCP Gateway
+      RCP_LXMF_IDENTITY_PATH: /data/lxmf.identity
+      RCP_HTTP_TIMEOUT: 10.0
+    volumes:
+      - ./data:/data

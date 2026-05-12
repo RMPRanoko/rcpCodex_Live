@@ -1928,18 +1928,20 @@ def room_send(room_id: str, body: RoomSendIn):
             fabric0 = routes[0]["fabric"]
             msg_id = make_msg_id(fabric0, src="operator", ts=now, body=text)
 
-            # enqueue tx jobs
+            # enqueue tx jobs for all agent-facing routes
             for r in routes:
-                if (r.get("fabric") or "").lower() == "meshtastic":
-                    keyring_store.db.execute("""
-                      INSERT INTO rcp_tx_job(created_ts, fabric, room_id, selector, body, meta_json, status)
-                      VALUES(?,?,?,?,?,?, 'queued')
-                    """, (now, "meshtastic", room_id, r.get("selector"), text, _j({"routes": routes})))
+                fabric_r = (r.get("fabric") or "").strip().lower()
+                if not fabric_r or fabric_r == "local":
+                    continue
+                keyring_store.db.execute("""
+                  INSERT INTO rcp_tx_job(created_ts, fabric, room_id, selector, body, meta_json, status)
+                  VALUES(?,?,?,?,?,?, 'queued')
+                """, (now, fabric_r, room_id, r.get("selector"), text, _j({"routes": routes})))
 
             keyring_store.db.execute("""
               INSERT OR REPLACE INTO rcp_message(msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
               VALUES(?,?,?,?,?,?,?,?,?)
-            """, (msg_id, room_id, fabric0, "operator", routes[0]["selector"], now, "text", text, _j({"routes": routes})))
+            """, (msg_id, room_id, fabric0, "operator", routes[0].get("selector"), now, "text", text, _j({"routes": routes})))
 
             add_event(
                 keyring_store.db,
@@ -2096,8 +2098,13 @@ def mesh_nodes(
 
     rows = keyring_store.db.execute(sql, tuple(args)).fetchall()
 
-    def rcp_id_from_mt(node_num: int) -> str:
-        src = f"mt:{int(node_num)}"
+    def rcp_id_for_node(fab: str, node_num: int, node_id: str | None) -> str:
+        if fab == "meshcore":
+            src = f"mc:{node_id or int(node_num)}"
+        elif fab == "lxmf":
+            src = f"lxmf:{node_id or int(node_num)}"
+        else:
+            src = f"mt:{int(node_num)}"
         return hashlib.sha256(src.encode("utf-8")).digest().hex()
 
     items = []
@@ -2108,7 +2115,7 @@ def mesh_nodes(
             "fabric": fabric,
             "node_num": int(node_num),
             "node_id": node_id,
-            "rcp_node_id": rcp_id_from_mt(int(node_num)),
+            "rcp_node_id": rcp_id_for_node(fabric, int(node_num), node_id),
             "short_name": short_name,
             "long_name": long_name,
             "hw_model": hw_model,
@@ -2124,6 +2131,184 @@ def mesh_nodes(
         })
 
     return {"ok": True, "items": items, "now": int(now)}
+
+# ---------------------------------------------------------------------------
+# Flash endpoints
+# ---------------------------------------------------------------------------
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import urllib.error
+from threading import Lock
+from fastapi import BackgroundTasks, UploadFile, File, Form
+
+_flash_lock = Lock()
+_flash_lines: list = []
+_flash_running = False
+
+
+class FlashStartIn(BaseModel):
+    port: str
+    firmware_url: str
+    flash_addr: str = "0x0"
+    baud: int = 460800
+
+
+def _flash_emit(line: str) -> None:
+    _flash_lines.append(line)
+    print(f"[FLASH] {line}", flush=True)
+
+
+def _run_esptool(port: str, bin_path: str, addr: str, baud: int) -> None:
+    cmd = [
+        sys.executable, "-m", "esptool",
+        "--port", port,
+        "--baud", str(baud),
+        "write_flash", addr, bin_path,
+    ]
+    _flash_emit("$ " + " ".join(cmd))
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        for line in proc.stdout:
+            _flash_emit(line.rstrip())
+        proc.wait()
+        if proc.returncode == 0:
+            _flash_emit("✓ Flash complete!")
+        else:
+            _flash_emit(f"✗ esptool exited with code {proc.returncode}")
+    except FileNotFoundError:
+        _flash_emit("ERROR: esptool not found — is it installed? (pip install esptool)")
+
+
+def _do_flash(port: str, firmware_url: str, flash_addr: str, baud: int) -> None:
+    global _flash_running
+    with _flash_lock:
+        _flash_lines.clear()
+        _flash_running = True
+    tmp_path = None
+    try:
+        _flash_emit(f"Downloading firmware from {firmware_url} ...")
+        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
+            tmp_path = tmp.name
+        req = urllib.request.Request(firmware_url, headers={"User-Agent": "rcpCodex/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            with open(tmp_path, "wb") as f:
+                f.write(r.read())
+        _flash_emit(f"Downloaded. Flashing {port} @ {baud} baud, addr={flash_addr}")
+        _run_esptool(port, tmp_path, flash_addr, baud)
+    except Exception as exc:
+        _flash_emit(f"ERROR: {exc}")
+    finally:
+        if tmp_path:
+            try:
+                import os as _os
+                _os.unlink(tmp_path)
+            except Exception:
+                pass
+        _flash_running = False
+
+
+def _do_flash_from_file(port: str, file_data: bytes, flash_addr: str, baud: int) -> None:
+    global _flash_running
+    with _flash_lock:
+        _flash_lines.clear()
+        _flash_running = True
+    tmp_path = None
+    try:
+        _flash_emit("Writing uploaded firmware to temp file...")
+        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
+            tmp.write(file_data)
+            tmp_path = tmp.name
+        _flash_emit(f"Flashing {port} @ {baud} baud, addr={flash_addr}")
+        _run_esptool(port, tmp_path, flash_addr, baud)
+    except Exception as exc:
+        _flash_emit(f"ERROR: {exc}")
+    finally:
+        if tmp_path:
+            try:
+                import os as _os
+                _os.unlink(tmp_path)
+            except Exception:
+                pass
+        _flash_running = False
+
+
+@app.get("/flash/ports")
+def flash_ports():
+    try:
+        from serial.tools import list_ports
+        ports = [{"port": p.device, "desc": p.description} for p in list_ports.comports()]
+    except Exception:
+        ports = []
+    return {"ok": True, "ports": ports}
+
+
+@app.get("/flash/{target}/releases")
+def flash_releases(target: str):
+    repos = {
+        "meshtastic": "meshtastic/firmware",
+        "meshcore": "ripplingrebellion/meshcore",
+    }
+    repo = repos.get(target)
+    if not repo:
+        return JSONResponse({"ok": False, "error": "unknown target"}, status_code=400)
+    url = f"https://api.github.com/repos/{repo}/releases?per_page=10"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "rcpCodex/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            releases = json.loads(r.read())
+        out = []
+        for rel in releases:
+            assets = [
+                {"name": a["name"], "url": a["browser_download_url"]}
+                for a in rel.get("assets", [])
+                if a["name"].endswith(".bin")
+            ]
+            out.append({"tag": rel["tag_name"], "name": rel.get("name", ""), "assets": assets})
+        return {"ok": True, "releases": out}
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+
+@app.post("/flash/start")
+async def flash_start(payload: FlashStartIn, bg: BackgroundTasks):
+    if _flash_running:
+        return JSONResponse({"ok": False, "error": "flash already running"}, status_code=409)
+    bg.add_task(_do_flash, payload.port, payload.firmware_url, payload.flash_addr, payload.baud)
+    return {"ok": True}
+
+
+@app.post("/flash/upload")
+async def flash_upload(
+    bg: BackgroundTasks,
+    port: str = Form(...),
+    flash_addr: str = Form("0x0"),
+    baud: int = Form(460800),
+    file: UploadFile = File(...),
+):
+    if _flash_running:
+        return JSONResponse({"ok": False, "error": "flash already running"}, status_code=409)
+    data = await file.read()
+    bg.add_task(_do_flash_from_file, port, data, flash_addr, baud)
+    return {"ok": True}
+
+
+@app.get("/flash/output")
+def flash_output(since: int = Query(0)):
+    lines = _flash_lines[since:]
+    return {"ok": True, "lines": lines, "total": len(_flash_lines), "running": _flash_running}
+
+
+@app.get("/flash/status")
+def flash_status():
+    return {"ok": True, "running": _flash_running, "lines": len(_flash_lines)}
+
 
 @app.get("/", response_class=HTMLResponse)
 def index():

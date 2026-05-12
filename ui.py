@@ -51,6 +51,21 @@ UI_HTML = r"""<!doctype html>
   font-size: 12px;
   line-height: 1.45;
 }
+.mesh-fab-tab {
+  border: 1px solid #ddd; background: white; border-radius: 10px;
+  padding: 5px 10px; cursor: pointer; font-size: 12px; color: #555;
+}
+.mesh-fab-tab:hover { background: #f5f5f5; }
+.mesh-fab-tab.active {
+  background: #1a1a2e; color: white; border-color: #1a1a2e;
+}
+.main-tab {
+  border: none; background: transparent; border-bottom: 3px solid transparent;
+  padding: 8px 16px; cursor: pointer; font-size: 13px; font-weight: 500; color: #555;
+  margin-bottom: -2px;
+}
+.main-tab:hover { color: #1a1a2e; }
+.main-tab.active { color: #1a1a2e; border-bottom-color: #1a1a2e; }
   </style>
   <link
   rel="stylesheet"
@@ -65,8 +80,18 @@ UI_HTML = r"""<!doctype html>
 ></script>
 </head>
 <body>
-  <h1 style="margin:0 0 12px 0;">RCP Control Center</h1>
-<div class="muted" id="status">Loading…</div>
+  <h1 style="margin:0 0 4px 0;">RCP Control Center</h1>
+  <div class="muted" id="status">Loading…</div>
+
+  <nav id="main-tabs" style="display:flex; gap:2px; margin:10px 0 0 0; border-bottom:2px solid #eee; padding-bottom:0; flex-wrap:wrap;">
+    <button class="main-tab active" data-tab="dashboard">Dashboard</button>
+    <button class="main-tab" data-tab="mesh">Mesh</button>
+    <button class="main-tab" data-tab="rooms">Rooms</button>
+    <button class="main-tab" data-tab="flash">⚡ Flash</button>
+  </nav>
+
+<!-- ── DASHBOARD ─────────────────────────────────── -->
+<div class="main-panel" id="panel-dashboard">
 
 <div id="deviceHealthCard" class="card" style="margin-top:12px; padding:14px 16px;">
   <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
@@ -76,7 +101,6 @@ UI_HTML = r"""<!doctype html>
     </div>
     <div class="muted" id="deviceHealthUpdated" style="font-size:12px;">Waiting for data…</div>
   </div>
-
   <div id="deviceHealthGrid" style="display:grid; grid-template-columns:repeat(4, minmax(140px, 1fr)); gap:10px;">
     <div class="card" style="padding:10px;">
       <div class="muted" style="font-size:11px;">Radio Link</div>
@@ -94,7 +118,6 @@ UI_HTML = r"""<!doctype html>
       <div class="muted" style="font-size:11px;">Network State</div>
       <div id="dh_network" style="margin-top:4px; font-weight:600;">—</div>
     </div>
-
     <div class="card" style="padding:10px;">
       <div class="muted" style="font-size:11px;">Channel Utilization</div>
       <div id="dh_chutil" style="margin-top:4px; font-weight:600;">—</div>
@@ -119,7 +142,6 @@ UI_HTML = r"""<!doctype html>
       <div class="card">
         <h2>Subjects</h2>
         <div class="muted" style="margin-bottom:8px;">Identity / trust subjects. Falls back to live nodes when trust data is not yet present.</div>
-
   <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
     <input id="q" placeholder="Search (id, label, zone)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
         <select id="sort" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
@@ -130,23 +152,13 @@ UI_HTML = r"""<!doctype html>
         </div>
         <div style="max-height: 420px; overflow:auto; border:1px solid #eee; border-radius:12px;">
   <table id="subjects">
-    <thead>
-      <tr>
-        <th>ID</th>
-        <th>Src</th>
-        <th>Label</th>
-        <th>Zone</th>
-        <th>Role</th>
-        <th>Last</th>
-        <th>TAMs</th>
-        <th>Status</th>
-        <th>Score</th>
-      </tr>
-    </thead>
+    <thead><tr>
+        <th>ID</th><th>Src</th><th>Label</th><th>Zone</th><th>Role</th>
+        <th>Last</th><th>TAMs</th><th>Status</th><th>Score</th>
+    </tr></thead>
     <tbody></tbody>
   </table>
 </div>
-
 <div id="subjectsPager" style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:8px;">
   <div class="muted" id="subjectsCount">0 items</div>
   <div style="display:flex; align-items:center; gap:8px;">
@@ -155,170 +167,48 @@ UI_HTML = r"""<!doctype html>
     <button id="subjectsNextBtn" type="button">Next</button>
   </div>
 </div>
-
 <div class="sep"></div>
-
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <h2 style="font-size:14px;margin:0;">RCP Nodes</h2>
           <div class="muted" style="font-size:12px;">Observed telemetry (Reticulum/agents)</div>
         </div>
-
         <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-  <input id="q_rcp" placeholder="Search RCP (id or name)…"
-         style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <input id="q_rcp" placeholder="Search RCP (id or name)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
 </div>
-
 <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin: 0 0 10px 0; font-size:12px;">
   <label><input type="checkbox" id="rcp_filter_pinned"> pinned</label>
   <label><input type="checkbox" id="rcp_filter_trusted"> trusted</label>
   <label><input type="checkbox" id="rcp_filter_gateway"> gateway</label>
   <label><input type="checkbox" id="rcp_filter_stale"> stale</label>
 </div>
-
         <div style="max-height: 260px; overflow:auto; border:1px solid #eee; border-radius:12px;">
           <table id="rcp_nodes">
-            <thead>
-              <tr>
-                <tr>
-                  <th>ID</th>
-                  <th>Name</th>
-                  <th>State</th>
-                  <th>Transports</th>
-                  <th>Last</th>
-                </tr>
-            </thead>
+            <thead><tr>
+                  <th>ID</th><th>Name</th><th>State</th><th>Transports</th><th>Last</th>
+            </tr></thead>
             <tbody></tbody>
           </table>
-          <div class="sep"></div>
         </div>
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-  <h2 style="font-size:14px;margin:0;">Rooms</h2>
-  <div class="muted" style="font-size:12px;">Unified chat (v1)</div>
-</div>
-
-<div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-  <input id="room_id" placeholder="room_id (e.g. ops)" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-  <input id="room_name" placeholder="name" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-  <button id="btnRoomCreate" class="btn">Create</button>
-</div>
-
-<div style="display:flex; gap:12px;">
-  <div style="width: 180px;">
-    <div class="muted" style="margin-bottom:6px;">Rooms</div>
-    <div id="room_list" style="border:1px solid #eee; border-radius:12px; max-height:220px; overflow:auto;"></div>
-  </div>
-
-  <div style="flex:1;">
-    <div class="muted" style="margin-bottom:6px;">Chat</div>
-    <div id="room_chat" style="border:1px solid #eee; border-radius:12px; height:220px; overflow:auto; padding:10px; background:#fafafa;"></div>
-
-    <div style="display:flex; gap:8px; margin-top:8px;">
-      <input id="room_text" placeholder="Type a message…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-      <button id="btnRoomSend" class="btn">Send</button>
-    </div>
-    <div id="room_msg" class="muted" style="margin-top:6px;"></div>
-  </div>
-</div>
       </div>
 
       <div class="card">
         <h2>Edges</h2>
         <div class="muted" style="margin-bottom:8px;">Trust / assertion graph (signer → subject)</div>
         <table id="edges">
-          <thead>
-            <tr>
-              <th>From</th>
-              <th>To</th>
-              <th>Weight</th>
-              <th>Last</th>
-            </tr>
-          </thead>
+          <thead><tr><th>From</th><th>To</th><th>Weight</th><th>Last</th></tr></thead>
           <tbody></tbody>
         </table>
       <div class="sep"></div>
       <h2 style="font-size:14px;margin:0 0 6px 0;">Observed Edges</h2>
       <div class="muted" style="margin-bottom:8px;">Observed connectivity and adjacency from live network data</div>
       <table id="edges_obs">
-        <thead>
-          <tr>
-            <th>From</th>
-            <th>To</th>
-            <th>W</th>
-            <th>Hops</th>
-            <th>Last</th>
-          </tr>
-        </thead>
-      <tbody></tbody>
-    </table>
-
+        <thead><tr><th>From</th><th>To</th><th>W</th><th>Hops</th><th>Last</th></tr></thead>
+        <tbody></tbody>
+      </table>
       <div class="sep"></div>
       <h2 style="font-size:14px;margin:0 0 6px 0;">Mesh map</h2>
       <div class="muted" style="margin-bottom:6px;">Centered on the selected node (click nodes to open details)</div>
       <div id="meshmap" class="card" style="border:none; padding:0; background:transparent;"></div>
-      <div class="sep"></div>
-      <h2 style="font-size:14px;margin:0 0 6px 0;">Mesh directory</h2>
-
-  <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-  <label class="muted" style="font-size:12px; display:flex; gap:6px; align-items:center;">
-    <input type="checkbox" id="mesh_hide_stale" checked />
-    Hide stale
-  </label>
-
-  <select id="mesh_fresh_window" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
-    <option value="300">Fresh ≤ 5m</option>
-    <option value="1800" selected>Fresh ≤ 30m</option>
-    <option value="7200">Fresh ≤ 2h</option>
-    <option value="86400">Fresh ≤ 24h</option>
-  </select>
-
-<label class="muted" style="font-size:12px;">Mode</label>
-<select id="mesh_view_mode" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
-  <option value="directory" selected>Directory</option>
-  <option value="heard">RF heard</option>
-</select>
-
-  <button id="mesh_refresh" class="btn">Refresh</button>
-</div>
-
-<div class="sep"></div>
-<h2 style="font-size:14px;margin:0 0 6px 0;">GPS map</h2>
-<div class="muted" style="margin-bottom:8px;">Live positions for GPS-capable nodes</div>
-<div id="gpsmap"></div>
-<div id="gpsmap_msg" class="muted" style="margin-top:8px;"></div>
-
-<div id="mesh_dir" style="max-height: 360px; overflow:auto; border:1px solid #eee; border-radius:12px;"></div>
-<div class="sep"></div>
-<h2 style="font-size:14px;margin:0 0 6px 0;">Meshtastic directory</h2>
-<div class="muted" style="margin-bottom:8px;">Names/models/hops/GPS seen via gateway</div>
-
-<div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-  <input id="q_mesh" placeholder="Search mesh (name, id, num)…"
-         style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-  <select id="sort_mesh"
-          style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
-    <option value="last">Sort: last heard</option>
-    <option value="hops">Sort: hops</option>
-    <option value="name">Sort: name</option>
-  </select>
-</div>
-
-<div style="max-height: 340px; overflow:auto; border:1px solid #eee; border-radius:12px;">
-  <table id="mesh_nodes">
-    <thead>
-      <tr>
-        <th>Node</th>
-        <th>Name</th>
-        <th>HW</th>
-        <th>Hops</th>
-        <th>Last</th>
-        <th>DM</th>
-      </tr>
-    </thead>
-    <tbody></tbody>
-  </table>
-</div>
-
-<div id="mesh_msg" class="muted" style="margin-top:8px;"></div>
       </div>
     </div>
 
@@ -331,6 +221,134 @@ UI_HTML = r"""<!doctype html>
       <div id="detailBody"></div>
     </div>
   </div>
+
+</div><!-- /panel-dashboard -->
+
+<!-- ── MESH ──────────────────────────────────────── -->
+<div class="main-panel" id="panel-mesh" style="display:none; margin-top:12px;">
+  <div class="card">
+  <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0; flex-wrap:wrap;">
+  <label class="muted" style="font-size:12px; display:flex; gap:6px; align-items:center;">
+    <input type="checkbox" id="mesh_hide_stale" checked />Hide stale
+  </label>
+  <select id="mesh_fresh_window" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+    <option value="300">Fresh ≤ 5m</option>
+    <option value="1800" selected>Fresh ≤ 30m</option>
+    <option value="7200">Fresh ≤ 2h</option>
+    <option value="86400">Fresh ≤ 24h</option>
+  </select>
+<div id="mesh_fabric_tabs" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+  <button class="mesh-fab-tab active" data-fabric="meshtastic" style="white-space:nowrap;">📡 Meshtastic</button>
+  <button class="mesh-fab-tab" data-fabric="meshcore" style="white-space:nowrap;">🧩 Meshcore</button>
+  <button class="mesh-fab-tab" data-fabric="lxmf" style="white-space:nowrap;">🔗 Reticulum/LXMF</button>
+</div>
+<label class="muted" style="font-size:12px;">Mode</label>
+<select id="mesh_view_mode" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+  <option value="directory" selected>Directory</option>
+  <option value="heard">RF heard</option>
+</select>
+  <button id="mesh_refresh" class="btn">Refresh</button>
+</div>
+<div class="sep"></div>
+<h2 style="font-size:14px;margin:0 0 6px 0;">GPS map</h2>
+<div class="muted" style="margin-bottom:8px;">Live positions for GPS-capable nodes</div>
+<div id="gpsmap"></div>
+<div id="gpsmap_msg" class="muted" style="margin-top:8px;"></div>
+<div id="mesh_dir" style="max-height: 360px; overflow:auto; border:1px solid #eee; border-radius:12px;"></div>
+<div class="sep"></div>
+<h2 style="font-size:14px;margin:0 0 6px 0;">Mesh directory</h2>
+<div class="muted" style="margin-bottom:8px;">Names/models/hops/GPS seen via gateway</div>
+<div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
+  <input id="q_mesh" placeholder="Search mesh (name, id, num)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <select id="sort_mesh" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+    <option value="last">Sort: last heard</option>
+    <option value="hops">Sort: hops</option>
+    <option value="name">Sort: name</option>
+  </select>
+</div>
+<div style="max-height: 340px; overflow:auto; border:1px solid #eee; border-radius:12px;">
+  <table id="mesh_nodes">
+    <thead><tr><th>Node</th><th>Name</th><th>HW</th><th>Hops</th><th>Last</th><th>DM</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+<div id="mesh_msg" class="muted" style="margin-top:8px;"></div>
+  </div>
+</div><!-- /panel-mesh -->
+
+<!-- ── ROOMS ─────────────────────────────────────── -->
+<div class="main-panel" id="panel-rooms" style="display:none; margin-top:12px;">
+  <div class="card">
+<div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+  <h2 style="font-size:14px;margin:0;">Rooms</h2>
+  <div class="muted" style="font-size:12px;">Unified chat</div>
+</div>
+<div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
+  <input id="room_id" placeholder="room_id (e.g. ops)" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <input id="room_name" placeholder="name" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <button id="btnRoomCreate" class="btn">Create</button>
+</div>
+<div style="display:flex; gap:12px;">
+  <div style="width:200px; flex-shrink:0;">
+    <div class="muted" style="margin-bottom:6px;">Rooms</div>
+    <div id="room_list" style="border:1px solid #eee; border-radius:12px; max-height:460px; overflow:auto;"></div>
+  </div>
+  <div style="flex:1;">
+    <div class="muted" style="margin-bottom:6px;">Chat</div>
+    <div id="room_chat" style="border:1px solid #eee; border-radius:12px; height:400px; overflow:auto; padding:10px; background:#fafafa;"></div>
+    <div style="display:flex; gap:8px; margin-top:8px;">
+      <input id="room_text" placeholder="Type a message…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+      <button id="btnRoomSend" class="btn">Send</button>
+    </div>
+    <div id="room_msg" class="muted" style="margin-top:6px;"></div>
+  </div>
+</div>
+  </div>
+</div><!-- /panel-rooms -->
+
+<!-- ── FLASH ─────────────────────────────────────── -->
+<div class="main-panel" id="panel-flash" style="display:none; margin-top:12px;">
+  <div class="card">
+    <h2 style="margin:0 0 4px 0;">⚡ Flash Radio Firmware</h2>
+    <div class="muted" style="margin-bottom:14px; font-size:12px;">Flash Meshtastic or Meshcore firmware directly — works with any browser. Flashing runs server-side via esptool on the connected USB radio.</div>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+      <div>
+        <div class="kv">
+          <span class="muted">Serial Port</span>
+          <div style="display:flex; gap:6px;">
+            <select id="flash_port" style="flex:1; padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;"><option value="">— select port —</option></select>
+            <button class="btn" id="flash_scan_ports" style="white-space:nowrap;">Scan</button>
+          </div>
+          <span class="muted">Target</span>
+          <div style="display:flex; gap:6px;" id="flash_target_btns">
+            <button class="mesh-fab-tab active" data-ftarget="meshtastic" style="white-space:nowrap;">📡 Meshtastic</button>
+            <button class="mesh-fab-tab" data-ftarget="meshcore" style="white-space:nowrap;">🧩 Meshcore</button>
+          </div>
+          <span class="muted">Release</span>
+          <select id="flash_release" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;"><option value="">— loading releases —</option></select>
+          <span class="muted">Asset (.bin)</span>
+          <select id="flash_asset" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;"><option value="">— pick a release first —</option></select>
+          <span class="muted">Or upload .bin</span>
+          <input type="file" id="flash_file" accept=".bin" style="font-size:12px; width:100%;" />
+          <span class="muted">Flash address</span>
+          <input id="flash_addr" value="0x0" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;" />
+          <span class="muted">Baud rate</span>
+          <select id="flash_baud" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+            <option value="460800" selected>460800 (recommended)</option>
+            <option value="921600">921600</option>
+            <option value="115200">115200 (safe fallback)</option>
+          </select>
+        </div>
+        <button id="flash_start_btn" style="width:100%; margin-top:12px; padding:9px; background:#1a1a2e; color:white; border:1px solid #1a1a2e; border-radius:10px; font-size:13px; cursor:pointer;">⚡ Flash Now</button>
+        <div id="flash_status" class="muted" style="margin-top:8px; font-size:12px;"></div>
+      </div>
+      <div>
+        <div class="muted" style="margin-bottom:6px; font-size:12px;">esptool output</div>
+        <pre id="flash_output" style="height:360px; overflow-y:auto; font-size:11px; background:#1a1a2e; color:#e8e8e8; border:1px solid #333; border-radius:10px; padding:10px; margin:0; white-space:pre-wrap; word-break:break-all;"></pre>
+      </div>
+    </div>
+  </div>
+</div><!-- /panel-flash -->
 
 <script>
 const API = location.origin;
@@ -445,6 +463,7 @@ function iconForTransport(name, status) {
   let icon = "🕸️";
   if (name === "wan") icon = "🌐";
   else if (name === "lora") icon = "📡";
+  else if (name === "meshcore") icon = "🧩";
   else if (name === "wifi_direct") icon = "📶";
   else if (name === "serial") icon = "🧵";
   else if (name === "cellular") icon = "🛜";
@@ -596,6 +615,8 @@ function gpsPopupHtml(n, nowSec) {
 
 function initGpsMap() {
   if (GPS_MAP || typeof L === "undefined") return;
+  const container = document.getElementById("gpsmap");
+  if (!container || container.offsetParent === null) return;
 
   GPS_MAP = L.map("gpsmap", {
     zoomControl: true,
@@ -1172,6 +1193,7 @@ function transportBadges(transports) {
     const icon =
       t.transport === "wan" ? "🌐" :
       t.transport === "lora" ? "📡" :
+      t.transport === "meshcore" ? "🧩" :
       t.transport === "wifi_direct" ? "📶" :
       t.transport === "serial" ? "🧵" :
       t.transport === "cellular" ? "🛜" :
@@ -1347,6 +1369,87 @@ async function refreshMeshNodes() {
   }
 }
 
+function meshFabricRouteSelector(fabric, node) {
+  if (!fabric || !node) return null;
+  const f = (fabric || "").toLowerCase();
+  if (f === "meshtastic") {
+    const nodeNum = Number(node.node_num);
+    return Number.isFinite(nodeNum) && nodeNum > 0 ? `dm:${nodeNum}` : null;
+  }
+  if (f === "meshcore") {
+    const id = node.node_id || node.selector || node.short_name || node.long_name;
+    if (id) {
+      return `dest:${String(id).trim()}`;
+    }
+    if (node.node_num) {
+      return `dest:mc:${node.node_num}`;
+    }
+    return null;
+  }
+  if (f === "lxmf") {
+    const id = node.node_id || node.selector;
+    return id ? `dest:${String(id).trim()}` : null;
+  }
+  return node.selector || null;
+}
+
+function meshRoomIdFor(fabric, node) {
+  const f = (fabric || "").toLowerCase();
+  const key = node.node_id || node.node_num || node.selector || node.short_name || node.long_name;
+  if (!key) return null;
+  const normalized = String(key).replace(/[^a-zA-Z0-9_-]/g, "_");
+  return `dm_${f}_${normalized}`;
+}
+
+function meshRoomNameFor(fabric, node) {
+  const f = (fabric || "").toLowerCase();
+  if (f === "meshcore") {
+    return `DM: meshcore:${node.node_id || node.selector || node.node_num}`;
+  }
+  if (f === "meshtastic") {
+    return `DM: mt:${node.node_num}`;
+  }
+  if (f === "lxmf") {
+    return `DM: lxmf:${node.node_id || node.selector || "unknown"}`;
+  }
+  return `DM: ${f}:${node.node_id || node.selector || node.node_num}`;
+}
+
+async function openDmForFabric(fabric, node) {
+  const out = document.getElementById("mesh_msg");
+  const roomId = meshRoomIdFor(fabric, node);
+  const roomName = meshRoomNameFor(fabric, node);
+  const selector = meshFabricRouteSelector(fabric, node);
+
+  if (!roomId || !roomName || !selector) {
+    if (out) out.textContent = "Unable to create DM route for this node.";
+    return;
+  }
+
+  if (out) out.textContent = "Opening DM…";
+
+  const res = await ensureRoom(roomId, roomName, [
+    {
+      fabric,
+      selector,
+      meta: {}
+    }
+  ]);
+
+  if (!res.ok) {
+    if (out) out.textContent = "Error creating DM.";
+    return res;
+  }
+
+  await refreshRooms();
+  ROOM_SELECTED = roomId;
+  await openRoom(roomId);
+  renderRooms();
+
+  if (out) out.textContent = "";
+  return res;
+}
+
 function isTrustedNode(n) {
   const tier =
     String(
@@ -1462,28 +1565,34 @@ function renderMeshNodes() {
     const hw = n.hw_model || "—";
     const hops = (n.hops_away === null || n.hops_away === undefined) ? "—" : String(n.hops_away);
     const last = n.last_heard_ts ? tsToLocal(n.last_heard_ts) : "—";
+    const displayId = MESH_FABRIC === "meshcore" ? (nodeId || String(nodeNum))
+                    : MESH_FABRIC === "lxmf"      ? (nodeId || "unknown")
+                    : `mt:${nodeNum}`;
+    const adminBadge = (MESH_FABRIC === "meshcore" && n.role === "ROUTER")
+      ? ` <span class="pill" style="border-color:#3aa655;font-size:10px;margin-left:3px;vertical-align:middle;">ADMIN</span>`
+      : "";
 
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td class="mono">${esc("mt:" + nodeNum)}</td>
-      <td>${esc(name)}</td>
+      <td class="mono">${esc(displayId)}</td>
+      <td>${esc(name)}${adminBadge}</td>
       <td class="mono">${esc(hw)}</td>
       <td>${esc(hops)}</td>
       <td>${esc(last)}</td>
       <td>
-        <button class="btn" data-dm="${esc(String(nodeNum))}" title="Direct message">DM</button>
+        <button class="btn" data-dm="1" title="Direct message">DM</button>
       </td>
     `;
     tbody.appendChild(tr);
   }
 
   // wire DM buttons
-  tbody.querySelectorAll("[data-dm]").forEach(btn => {
+  tbody.querySelectorAll("[data-dm]").forEach((btn, idx) => {
     btn.addEventListener("click", async () => {
       pauseAuto();
-      const nodeNum = btn.getAttribute("data-dm");
-      if (!nodeNum) return;
-      await openDmForMeshtastic(nodeNum);
+      const node = items[idx];
+      if (!node) return;
+      await openDmForFabric(MESH_FABRIC, node);
     });
   });
 
@@ -1554,39 +1663,8 @@ async function refreshObservedStats() {
 }
 
 async function openDmForMeshtastic(nodeNumStr) {
-  const out = document.getElementById("mesh_msg");
-  const nodeNum = Number(nodeNumStr);
-
-  if (!Number.isFinite(nodeNum) || nodeNum <= 0) {
-    if (out) out.textContent = "Bad node number.";
-    return;
-  }
-
-  const roomId = `dm_mt_${nodeNum}`;
-  const roomName = `DM: mt:${nodeNum}`;
-
-  if (out) out.textContent = "Opening DM…";
-
-  // Ensure room + route
-  const res = await ensureRoom(roomId, roomName, [
-    {
-      fabric: "meshtastic",
-      selector: `dm:${nodeNum}`,
-      meta: {}
-    }
-  ]);
-
-  if (!res.ok) {
-    if (out) out.textContent = "Error creating DM.";
-    return;
-  }
-
-  await refreshRooms();
-  ROOM_SELECTED = roomId;
-  await openRoom(roomId);
-  renderRooms();
-
-  if (out) out.textContent = "";
+  const node = { node_num: Number(nodeNumStr) };
+  return openDmForFabric("meshtastic", node);
 }
 
 function renderRcpNodes() {
@@ -2052,10 +2130,15 @@ function parseMeta(t){
   try { return JSON.parse(t.meta_json || "{}"); } catch { return {}; }
 }
 const isGateway = transports.some(t => parseMeta(t).gateway === true);
-const meshT = transports.find(t => t.transport === "meshtastic");
+const meshT = transports.find(t => ["meshtastic", "meshcore"].includes((t.transport || "").toLowerCase()));
 const meshMeta = meshT ? parseMeta(meshT) : {};
-const meshNodeNum = Number(meshMeta.node_num);
-const canDM = Number.isFinite(meshNodeNum) && meshNodeNum > 0;
+const meshNode = meshT ? {
+  node_num: meshT.transport === "meshtastic" ? Number(meshMeta.node_num) : null,
+  node_id: meshT.transport === "meshcore" ? (meshMeta.node_id || meshMeta.dest || meshMeta.selector || "") : (meshMeta.node_id || meshMeta.dest || meshMeta.selector || ""),
+  selector: meshMeta.selector || meshMeta.dest || null,
+} : {};
+const meshRoute = meshT ? meshFabricRouteSelector(meshT.transport, meshNode) : null;
+const canDM = !!meshRoute;
 
 const batt = meshMeta.batteryLevel;
 const lat = meshMeta.lat;
@@ -2372,23 +2455,16 @@ const dmBtn = body.querySelector("#btnDM");
 dmBtn?.addEventListener("click", async () => {
   pauseAuto();
 
-  // DM room key
-  const rid = `dm_mt_${meshNodeNum}`;
-  const name = `DM: mt:${meshNodeNum}`;
-
-  // Create room with meshtastic DM route
-  const created = await ensureRoom(rid, name, [
-    { fabric: "meshtastic", selector: `dm:${meshNodeNum}` }
-  ]);
-
-  if (!created.ok) {
-    alert("DM room create failed: " + (created.error || "create_failed"));
+  if (!meshT) {
+    alert("DM room create failed: no mesh transport available");
     return;
   }
 
-  // refresh rooms list + select it
-  await refreshRooms();
-  await selectRoom(rid);
+  const created = await openDmForFabric(meshT.transport, meshNode);
+  if (!created || !created.ok) {
+    alert("DM room create failed");
+    return;
+  }
 
   // focus chat input
   try { document.getElementById("room_text")?.focus(); } catch {}
@@ -2562,6 +2638,16 @@ document.getElementById("mesh_fresh_window")?.addEventListener("change", (e) => 
   renderGpsMap();
 });
 
+document.querySelectorAll("#panel-mesh .mesh-fab-tab").forEach(btn => {
+  btn.addEventListener("click", async () => {
+    pauseAuto();
+    document.querySelectorAll("#panel-mesh .mesh-fab-tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    MESH_FABRIC = btn.dataset.fabric || "meshtastic";
+    await refreshMeshNodes();
+  });
+});
+
 document.getElementById("mesh_refresh")?.addEventListener("click", async () => {
   pauseAuto();
   await refreshMeshNodes();
@@ -2606,6 +2692,161 @@ function wireDrawerAutoPause() {
 function syncMeshModeFromUI() {
   const sel = document.getElementById("mesh_view_mode");
   MESH_VIEW_MODE = sel?.value || "directory";
+}
+
+// ---------------------------------------------------------------------------
+// Main tab switching
+// ---------------------------------------------------------------------------
+document.querySelectorAll(".main-tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll(".main-tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.querySelectorAll(".main-panel").forEach(p => p.style.display = "none");
+    const panel = document.getElementById("panel-" + tab);
+    if (panel) panel.style.display = "";
+    if (tab === "mesh") {
+      renderGpsMap();
+    }
+    if (tab === "flash" && !document.getElementById("flash_port").options.length > 1) {
+      flashScanPorts();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Flash feature
+// ---------------------------------------------------------------------------
+let FLASH_TARGET = "meshtastic";
+let FLASH_POLL_IV = null;
+let FLASH_OFFSET = 0;
+
+document.querySelectorAll("#flash_target_btns .mesh-fab-tab").forEach(btn => {
+  btn.addEventListener("click", async () => {
+    document.querySelectorAll("#flash_target_btns .mesh-fab-tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    FLASH_TARGET = btn.dataset.ftarget || "meshtastic";
+    await flashLoadReleases(FLASH_TARGET);
+  });
+});
+
+document.getElementById("flash_scan_ports")?.addEventListener("click", flashScanPorts);
+document.getElementById("flash_release")?.addEventListener("change", flashReleaseChanged);
+document.getElementById("flash_start_btn")?.addEventListener("click", flashStart);
+
+async function flashScanPorts() {
+  try {
+    const d = await fetch(`${API}/flash/ports`).then(r => r.json());
+    const sel = document.getElementById("flash_port");
+    sel.innerHTML = '<option value="">— select port —</option>';
+    (d.ports || []).forEach(p => {
+      const o = document.createElement("option");
+      o.value = p.port;
+      o.textContent = `${p.port}  ${p.desc}`;
+      sel.appendChild(o);
+    });
+    if ((d.ports || []).length === 1) sel.value = d.ports[0].port;
+  } catch(e) {
+    console.error("flashScanPorts:", e);
+  }
+}
+
+async function flashLoadReleases(target) {
+  const sel = document.getElementById("flash_release");
+  sel.innerHTML = '<option value="">— loading releases —</option>';
+  document.getElementById("flash_asset").innerHTML = '<option value="">— pick a release first —</option>';
+  try {
+    const d = await fetch(`${API}/flash/${target}/releases`).then(r => r.json());
+    sel.innerHTML = '<option value="">— select release —</option>';
+    (d.releases || []).forEach(rel => {
+      const o = document.createElement("option");
+      o.value = JSON.stringify(rel.assets);
+      o.textContent = rel.tag + (rel.name ? `  —  ${rel.name}` : "");
+      sel.appendChild(o);
+    });
+  } catch(e) {
+    sel.innerHTML = '<option value="">— error loading releases —</option>';
+  }
+}
+
+function flashReleaseChanged() {
+  const sel = document.getElementById("flash_release");
+  const assetSel = document.getElementById("flash_asset");
+  assetSel.innerHTML = '<option value="">— select asset —</option>';
+  if (!sel.value) return;
+  let assets = [];
+  try { assets = JSON.parse(sel.value); } catch(e) {}
+  assets.forEach(a => {
+    const o = document.createElement("option");
+    o.value = a.url;
+    o.textContent = a.name;
+    assetSel.appendChild(o);
+  });
+}
+
+async function flashStart() {
+  const port = document.getElementById("flash_port").value;
+  const assetUrl = document.getElementById("flash_asset").value;
+  const file = document.getElementById("flash_file").files[0];
+  const addr = document.getElementById("flash_addr").value || "0x0";
+  const baud = parseInt(document.getElementById("flash_baud").value) || 460800;
+
+  if (!port) { alert("Select a serial port first."); return; }
+  if (!assetUrl && !file) { alert("Select a release asset or upload a .bin file."); return; }
+
+  document.getElementById("flash_output").textContent = "";
+  document.getElementById("flash_status").textContent = "Starting flash...";
+  FLASH_OFFSET = 0;
+
+  try {
+    let resp;
+    if (file) {
+      const fd = new FormData();
+      fd.append("port", port);
+      fd.append("flash_addr", addr);
+      fd.append("baud", String(baud));
+      fd.append("file", file);
+      resp = await fetch(`${API}/flash/upload`, { method: "POST", body: fd });
+    } else {
+      resp = await fetch(`${API}/flash/start`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({port, firmware_url: assetUrl, flash_addr: addr, baud}),
+      });
+    }
+    const d = await resp.json();
+    if (!d.ok) {
+      document.getElementById("flash_status").textContent = "Error: " + (d.error || "unknown");
+      return;
+    }
+    startFlashPoll();
+  } catch(e) {
+    document.getElementById("flash_status").textContent = "Error: " + e.message;
+  }
+}
+
+function startFlashPoll() {
+  if (FLASH_POLL_IV) clearInterval(FLASH_POLL_IV);
+  FLASH_POLL_IV = setInterval(pollFlashOutput, 500);
+}
+
+async function pollFlashOutput() {
+  try {
+    const d = await fetch(`${API}/flash/output?since=${FLASH_OFFSET}`).then(r => r.json());
+    if (d.lines && d.lines.length) {
+      const pre = document.getElementById("flash_output");
+      d.lines.forEach(line => { pre.textContent += line + "\n"; });
+      pre.scrollTop = pre.scrollHeight;
+      FLASH_OFFSET = d.total;
+    }
+    if (!d.running && FLASH_OFFSET >= d.total && FLASH_POLL_IV) {
+      clearInterval(FLASH_POLL_IV);
+      FLASH_POLL_IV = null;
+      document.getElementById("flash_status").textContent = "Done.";
+    }
+  } catch(e) {
+    console.error("pollFlashOutput:", e);
+  }
 }
 
 loadAll();

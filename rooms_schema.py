@@ -20,7 +20,7 @@ def ensure_rooms_schema(db: sqlite3.Connection) -> None:
     CREATE TABLE IF NOT EXISTS rcp_room_route (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       room_id     TEXT NOT NULL,
-      fabric      TEXT NOT NULL,     -- 'reticulum' | 'lxmf' | 'meshtastic'
+      fabric      TEXT NOT NULL,     -- 'reticulum' | 'lxmf' | 'meshtastic' | 'meshcore'
       selector    TEXT NOT NULL,     -- e.g. 'chan:3' or 'dest:abcd...' or 'tag:ops'
       meta_json   TEXT NOT NULL DEFAULT '{}',
       enabled     INTEGER NOT NULL DEFAULT 1,

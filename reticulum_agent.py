@@ -1,12 +1,21 @@
 import time
 import json
+import os
 import sqlite3
 from xml.sax import handler
 import RNS
 import cbor2
+import requests
+import LXMF
 
-DB_PATH = "rcp.db"
+DB_PATH  = os.environ.get("RCP_DB_PATH", "rcp.db")
+RCP_API  = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
 POLL_SEC = 3
+
+LXMF_IDENTITY_PATH  = os.environ.get("RCP_LXMF_IDENTITY_PATH", "keys/lxmf.identity")
+LXMF_DISPLAY_NAME   = os.environ.get("RCP_LXMF_DISPLAY_NAME", "RCP Gateway")
+LXMF_ROOM_ID        = os.environ.get("RCP_LXMF_ROOM_ID", "ops")
+HTTP_TIMEOUT        = float(os.environ.get("RCP_HTTP_TIMEOUT", "10"))
 
 LOCAL_NODE_HEX = "2c1dbad27c2a80fac10e29e8f99a9f151b0f19a192b40619dac7fb62e7ff0eb5"
 
@@ -182,11 +191,139 @@ def upsert_rns_adj(db, a_node_id: bytes, b_node_id: bytes, now_ts: int, *, hops=
     """, (a_node_id, b_node_id, now_ts, quality, hops, source))
     db.commit()
 
+# ---------------------------------------------------------------------------
+# LXMF messaging helpers
+# ---------------------------------------------------------------------------
+
+def _http_post(path: str, payload: dict) -> bool:
+    try:
+        r = requests.post(f"{RCP_API}{path}", json=payload, timeout=HTTP_TIMEOUT)
+        if r.status_code != 200:
+            print(f"[LXMF] POST {path} -> {r.status_code} {r.text[:120]}", flush=True)
+            return False
+        return True
+    except Exception as exc:
+        print(f"[LXMF] POST {path} error: {exc}", flush=True)
+        return False
+
+
+def _http_get(path: str) -> dict | None:
+    try:
+        r = requests.get(f"{RCP_API}{path}", timeout=HTTP_TIMEOUT)
+        return r.json() if r.status_code == 200 else None
+    except Exception:
+        return None
+
+
+def _load_or_create_identity(path: str) -> RNS.Identity:
+    if os.path.exists(path):
+        identity = RNS.Identity.from_file(path)
+        if identity:
+            print(f"[LXMF] loaded identity from {path}", flush=True)
+            return identity
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    identity = RNS.Identity()
+    identity.to_file(path)
+    print(f"[LXMF] created new identity, saved to {path}", flush=True)
+    return identity
+
+
+def _on_lxmf_delivery(message: LXMF.LXMessage) -> None:
+    try:
+        text = message.content_as_string() or ""
+        src_hash = message.source_hash.hex() if message.source_hash else "unknown"
+        room_id  = f"lxmf_{src_hash[:12]}"
+
+        _http_post("/admin/ingest_message", {
+            "fabric":  "lxmf",
+            "room_id": room_id,
+            "src":     src_hash,
+            "dst":     "local",
+            "text":    text,
+            "meta":    {
+                "title": message.title_as_string() if message.title_as_string() else "",
+                "rssi":  message.rssi,
+                "snr":   message.snr,
+            },
+        })
+        print(f"[LXMF] received from {src_hash[:12]}: {text[:60]}", flush=True)
+    except Exception as exc:
+        print(f"[LXMF] delivery callback error: {exc}", flush=True)
+
+
+def _poll_lxmf_tx(router: LXMF.LXMRouter, source_dest: RNS.Destination) -> None:
+    data = _http_get("/admin/tx/next?fabric=lxmf")
+    if not data or not data.get("ok") or not data.get("job"):
+        return
+
+    job      = data["job"]
+    job_id   = job["job_id"]
+    selector = job.get("selector") or ""
+    text     = job.get("text") or ""
+
+    success = False
+    try:
+        dest_hash_hex = selector.replace("dest:", "").strip()
+        dest_hash     = bytes.fromhex(dest_hash_hex)
+
+        # Recall the identity from RNS path table (requires prior announce)
+        identity = RNS.Identity.recall(dest_hash)
+        if identity is None:
+            # Request path and wait briefly
+            RNS.Transport.request_path(dest_hash)
+            time.sleep(3)
+            identity = RNS.Identity.recall(dest_hash)
+
+        if identity is None:
+            print(f"[LXMF] TX job {job_id}: identity not known for {dest_hash_hex[:12]}", flush=True)
+        else:
+            dest = RNS.Destination(
+                identity,
+                RNS.Destination.OUT,
+                RNS.Destination.SINGLE,
+                "lxmf", "delivery",
+            )
+            lxm = LXMF.LXMessage(dest, source_dest, text)
+            lxm.desired_method = LXMF.LXMessage.DIRECT
+            router.handle_outbound(lxm)
+            success = True
+            print(f"[LXMF] TX job {job_id} sent to {dest_hash_hex[:12]}", flush=True)
+    except Exception as exc:
+        print(f"[LXMF] TX job {job_id} error: {exc}", flush=True)
+
+    _http_post(f"/admin/tx/{job_id}/ack", {"status": "done" if success else "error"})
+
+
+def setup_lxmf() -> tuple[LXMF.LXMRouter, RNS.Destination]:
+    """Initialise LXMF delivery point. Must be called after RNS.Reticulum()."""
+    identity = _load_or_create_identity(LXMF_IDENTITY_PATH)
+    router   = LXMF.LXMRouter(identity=identity, storagepath="data/lxmf")
+    router.register_delivery_callback(_on_lxmf_delivery)
+    source_dest = router.register_delivery_identity(
+        identity, display_name=LXMF_DISPLAY_NAME
+    )
+    # Announce so Sideband peers can find us
+    router.announce(source_dest.hash)
+    print(f"[LXMF] delivery identity: {source_dest.hash.hex()[:16]}…", flush=True)
+    return router, source_dest
+
+
+# ---------------------------------------------------------------------------
+# Main loop
+# ---------------------------------------------------------------------------
+
 def main():
     print("[RCP] Starting Reticulum agent", flush=True)
 
     RNS.Reticulum()
     print("[RCP] Reticulum initialised", flush=True)
+
+    # Set up LXMF delivery point
+    try:
+        lxmf_router, lxmf_source = setup_lxmf()
+    except Exception as exc:
+        print(f"[LXMF] setup failed (messaging disabled): {exc}", flush=True)
+        lxmf_router = lxmf_source = None
 
     db = sqlite3.connect(DB_PATH, check_same_thread=False)
     handler = RcpPeerAnnounceHandler(db)
@@ -240,6 +377,13 @@ def main():
             import traceback
             traceback.print_exc()
             time.sleep(1)
+
+        # Poll LXMF outbound TX queue
+        if lxmf_router and lxmf_source:
+            try:
+                _poll_lxmf_tx(lxmf_router, lxmf_source)
+            except Exception as exc:
+                print(f"[LXMF] TX poll error: {exc}", flush=True)
 
         time.sleep(POLL_SEC)
 
