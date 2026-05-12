@@ -276,6 +276,11 @@ UI_HTML = r"""<!doctype html>
   </div>
 </div><!-- /panel-mesh -->
 
+<div id="mesh-node-card" style="display:none; position:fixed; bottom:24px; right:24px; z-index:1000; width:288px; background:white; border:1px solid #e0e0e0; border-radius:14px; box-shadow:0 4px 24px rgba(0,0,0,0.15); padding:16px 16px 14px 16px;">
+  <button id="mesh-node-card-close" style="position:absolute;top:10px;right:12px;background:none;border:none;font-size:16px;cursor:pointer;color:#aaa;line-height:1;">✕</button>
+  <div id="mesh-node-card-body"></div>
+</div>
+
 <!-- ── ROOMS ─────────────────────────────────────── -->
 <div class="main-panel" id="panel-rooms" style="display:none; margin-top:12px;">
   <div class="card">
@@ -1446,6 +1451,14 @@ async function openDmForFabric(fabric, node) {
   await openRoom(roomId);
   renderRooms();
 
+  // Switch to Rooms tab
+  document.querySelectorAll(".main-tab").forEach(b => b.classList.remove("active"));
+  document.querySelector(".main-tab[data-tab='rooms']")?.classList.add("active");
+  document.querySelectorAll(".main-panel").forEach(p => p.style.display = "none");
+  const _rp = document.getElementById("panel-rooms");
+  if (_rp) _rp.style.display = "";
+  document.getElementById("room_text")?.focus();
+
   if (out) out.textContent = "";
   return res;
 }
@@ -1601,11 +1614,13 @@ tbody.querySelectorAll("tr").forEach((row, idx) => {
     if (e.target.closest("[data-dm]")) return;
 
     const n = items[idx];
-    const loc = getMeshLatLon(n);
-    if (!loc || !GPS_MAP) return;
-
+    showMeshNodeCard(n);
     pauseAuto();
-    GPS_MAP.setView([loc.lat, loc.lon], Math.max(GPS_MAP.getZoom(), 11));
+
+    const loc = getMeshLatLon(n);
+    if (loc && GPS_MAP) {
+      GPS_MAP.setView([loc.lat, loc.lon], Math.max(GPS_MAP.getZoom(), 11));
+    }
   });
 });
 
@@ -2693,6 +2708,58 @@ function syncMeshModeFromUI() {
   const sel = document.getElementById("mesh_view_mode");
   MESH_VIEW_MODE = sel?.value || "directory";
 }
+
+// ---------------------------------------------------------------------------
+// Mesh node floating card
+// ---------------------------------------------------------------------------
+function showMeshNodeCard(n) {
+  const card = document.getElementById("mesh-node-card");
+  const body = document.getElementById("mesh-node-card-body");
+  if (!card || !body) return;
+
+  const nodeNum = n.node_num;
+  const nodeId  = n.node_id;
+  const name    = n.long_name || n.short_name || "Unknown";
+  const hw      = n.hw_model   || "—";
+  const role    = n.role       || "—";
+  const hops    = n.hops_away != null ? n.hops_away : "—";
+  const snr     = n.snr  != null ? n.snr.toFixed(1) + " dB"  : "—";
+  const rssi    = n.rssi != null ? n.rssi + " dBm"            : "—";
+  const last    = n.last_heard_ts ? tsToLocal(n.last_heard_ts) : "—";
+  const lat     = n.lat != null ? parseFloat(n.lat).toFixed(5) : null;
+  const lon     = n.lon != null ? parseFloat(n.lon).toFixed(5) : null;
+  const displayId = MESH_FABRIC === "meshcore" ? (nodeId || String(nodeNum))
+                  : MESH_FABRIC === "lxmf"     ? (nodeId || "unknown")
+                  : `mt:${nodeNum}`;
+  const isAdmin = MESH_FABRIC === "meshcore" && role === "ROUTER";
+
+  body.innerHTML = `
+    <div style="font-weight:600;font-size:14px;margin-bottom:6px;padding-right:20px;">
+      ${esc(name)}${isAdmin ? ' <span class="pill" style="border-color:#3aa655;font-size:10px;vertical-align:middle;">ADMIN</span>' : ''}
+    </div>
+    <div style="font-size:11px;color:#888;margin-bottom:10px;word-break:break-all;">${esc(displayId)}</div>
+    <div class="kv" style="font-size:12px;gap:4px 8px;">
+      <span class="muted">Hardware</span><span>${esc(hw)}</span>
+      <span class="muted">Role</span><span>${esc(role)}</span>
+      <span class="muted">Hops</span><span>${hops}</span>
+      <span class="muted">SNR / RSSI</span><span>${snr} / ${rssi}</span>
+      <span class="muted">Last heard</span><span>${last}</span>
+      ${lat != null ? `<span class="muted">GPS</span><span>${lat}, ${lon}</span>` : ""}
+    </div>
+    <button class="btn" id="mesh-card-dm-btn" style="width:100%;margin-top:12px;">💬 Direct Message</button>
+  `;
+
+  card.style.display = "";
+
+  document.getElementById("mesh-card-dm-btn")?.addEventListener("click", async () => {
+    card.style.display = "none";
+    await openDmForFabric(MESH_FABRIC, n);
+  });
+}
+
+document.getElementById("mesh-node-card-close")?.addEventListener("click", () => {
+  document.getElementById("mesh-node-card").style.display = "none";
+});
 
 // ---------------------------------------------------------------------------
 // Main tab switching

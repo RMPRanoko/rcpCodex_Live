@@ -2241,11 +2241,22 @@ def _do_flash_from_file(port: str, file_data: bytes, flash_addr: str, baud: int)
 
 @app.get("/flash/ports")
 def flash_ports():
+    ports = []
     try:
         from serial.tools import list_ports
-        ports = [{"port": p.device, "desc": p.description} for p in list_ports.comports()]
+        for p in list_ports.comports():
+            ports.append({"port": p.device, "desc": p.description})
     except Exception:
-        ports = []
+        pass
+    # Also resolve /dev/serial/by-id symlinks (covers containers with that volume mount)
+    try:
+        import glob as _glob
+        for link in sorted(_glob.glob("/dev/serial/by-id/*")):
+            resolved = os.path.realpath(link)
+            if not any(p["port"] == resolved for p in ports):
+                ports.append({"port": resolved, "desc": os.path.basename(link)})
+    except Exception:
+        pass
     return {"ok": True, "ports": ports}
 
 
@@ -2253,7 +2264,7 @@ def flash_ports():
 def flash_releases(target: str):
     repos = {
         "meshtastic": "meshtastic/firmware",
-        "meshcore": "ripplingrebellion/meshcore",
+        "meshcore": "marcelverdult/meshcore-nightly",
     }
     repo = repos.get(target)
     if not repo:
@@ -2265,11 +2276,23 @@ def flash_releases(target: str):
             releases = json.loads(r.read())
         out = []
         for rel in releases:
-            assets = [
-                {"name": a["name"], "url": a["browser_download_url"]}
-                for a in rel.get("assets", [])
-                if a["name"].endswith(".bin")
-            ]
+            if target == "meshtastic":
+                # Firmware zips — exclude debug builds and source archives
+                assets = [
+                    {"name": a["name"], "url": a["browser_download_url"]}
+                    for a in rel.get("assets", [])
+                    if a["name"].endswith(".zip")
+                    and "firmware" in a["name"]
+                    and "debug" not in a["name"]
+                    and not a["name"].endswith("-src.zip")
+                ]
+            else:
+                # Meshcore nightly — .bin files only
+                assets = [
+                    {"name": a["name"], "url": a["browser_download_url"]}
+                    for a in rel.get("assets", [])
+                    if a["name"].endswith(".bin")
+                ]
             out.append({"tag": rel["tag_name"], "name": rel.get("name", ""), "assets": assets})
         return {"ok": True, "releases": out}
     except Exception as exc:
