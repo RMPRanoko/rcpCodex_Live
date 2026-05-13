@@ -385,6 +385,12 @@ def main():
             except Exception as exc:
                 print(f"[LXMF] TX poll error: {exc}", flush=True)
 
+        # Agent heartbeat — tells dashboard agent is running
+        try:
+            requests.post(f"{RCP_API}/admin/agent/heartbeat", json={"fabric": "lxmf"}, timeout=HTTP_TIMEOUT)
+        except Exception:
+            pass
+
         time.sleep(POLL_SEC)
 
 def upsert_rcp_node(db, node_id, state="online"):

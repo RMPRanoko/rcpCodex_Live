@@ -416,6 +416,13 @@ def get_radio_health_snapshot(db):
     pkt = radio["last_packet_ts"]
     age = None if pkt is None else max(0, now - int(pkt))
 
+    # Fold in agent heartbeat: if the agent is alive and connected to the USB port,
+    # use whichever timestamp is more recent — last mesh packet or last heartbeat.
+    hb_ts = _agent_heartbeats.get("meshtastic")
+    if hb_ts is not None:
+        hb_age = max(0, now - hb_ts)
+        age = hb_age if age is None else min(age, hb_age)
+
     # Important: this is "recent live radio link", not guaranteed literal USB cable state.
     if age is not None:
         if age <= 120:
@@ -638,34 +645,42 @@ def trust(sub_hex: str, limit: int = 500):
 
     rows = tam_store.list_active_for_subject(sub, now_epoch=nowi, limit=limit)
 
-    # service -> aggregated data
-    svc_map = {}
+    # Step 1: group claims per (svc_key, signer) to enable revoke awareness
+    signer_claims = {}  # (svc_key, sid_hex) -> list of (ts, ct, cnf, exp, sc)
+    all_ev = {}         # svc_key -> list of evidence dicts
 
     for ts, exp, sc, ct, sid, cnf, svc in rows:
         svc_key = "global" if svc is None else str(int(svc))
-        entry = svc_map.setdefault(svc_key, {
-            "vouch_sum": 0, "warn_sum": 0, "warn_sids": set(), "evidence": [],
-        })
-
-        ct_i = int(ct)
         sid_hex = sid.hex() if isinstance(sid, (bytes, bytearray)) else str(sid)
-        cnf_i = int(cnf)
+        ct_i, ts_i, cnf_i = int(ct), int(ts), int(cnf)
+        signer_claims.setdefault((svc_key, sid_hex), []).append(
+            (ts_i, ct_i, cnf_i, int(exp), int(sc))
+        )
+        evl = all_ev.setdefault(svc_key, [])
+        if len(evl) < 10:
+            evl.append({"ts": ts_i, "exp": int(exp), "ct": ct_i,
+                        "sc": int(sc), "sid": sid_hex, "cnf": cnf_i})
 
-        if ct_i == 0:   # VOUCH
-            entry["vouch_sum"] += cnf_i
-        elif ct_i == 5:  # WARN
-            entry["warn_sum"] += cnf_i
-            entry["warn_sids"].add(sid_hex)
+    # Step 2: per-service aggregation with revoke awareness
+    svc_map = {}
+    for (svc_key, sid_hex), claims in signer_claims.items():
+        entry = svc_map.setdefault(svc_key, {"vouch_sum": 0, "warn_sum": 0, "warn_sids": set()})
 
-        if len(entry["evidence"]) < 10:
-            entry["evidence"].append({
-                "ts": int(ts),
-                "exp": int(exp),
-                "ct": ct_i,
-                "sc": int(sc),
-                "sid": sid_hex,
-                "cnf": cnf_i,
-            })
+        best_vouch_ts, best_vouch_cnf = -1, 0
+        best_revoke_ts = -1
+
+        for ts_i, ct_i, cnf_i, _exp, _sc in claims:
+            if ct_i == 0 and ts_i > best_vouch_ts:    # VOUCH — keep most recent
+                best_vouch_ts, best_vouch_cnf = ts_i, cnf_i
+            elif ct_i == 4 and ts_i > best_revoke_ts:  # REVOKE — keep most recent
+                best_revoke_ts = ts_i
+            elif ct_i == 5:                             # WARN — cumulative
+                entry["warn_sum"] += cnf_i
+                entry["warn_sids"].add(sid_hex)
+
+        # Count vouch only if it is newer than any revoke from this signer
+        if best_vouch_ts >= 0 and best_vouch_ts > best_revoke_ts:
+            entry["vouch_sum"] += best_vouch_cnf
 
     # compute status per service
     trust_out = {}
@@ -674,7 +689,7 @@ def trust(sub_hex: str, limit: int = 500):
         warn_s = int(data.get("warn_sum", 0))
         warn_sids = data.get("warn_sids", set())
         unique_warn_signers = len(warn_sids)
-        evi = list(data.get("evidence", []))
+        evi = list(all_ev.get(svc_key, []))
 
         count = len(evi)
         unique_signers = len({e.get("sid") for e in evi if e.get("sid")})
@@ -697,6 +712,8 @@ def trust(sub_hex: str, limit: int = 500):
             status = "FLAGGED"
         elif s >= 100:
             status = "TRUSTED"
+        elif s >= 50:
+            status = "NEUTRAL"
         else:
             status = "UNKNOWN"
 
@@ -775,6 +792,34 @@ def subjects(limit: int = 50, enrich: int = 0):
             item["label_override"] = False
 
         items.append(item)
+
+    # Batch fetch mesh names via rcp_transport_last (node_id bytes = KAM kid = subject.sub)
+    sub_bytes_list = [bytes.fromhex(item["sub"]) for item in items]
+    if sub_bytes_list:
+        placeholders = ",".join("?" * len(sub_bytes_list))
+        try:
+            name_rows = keyring_store.db.execute(
+                f"SELECT node_id, meta_json FROM rcp_transport_last "
+                f"WHERE node_id IN ({placeholders})",
+                sub_bytes_list,
+            ).fetchall()
+            name_map = {}
+            for nid, mj in name_rows:
+                if nid not in name_map:
+                    try:
+                        meta = json.loads(mj or "{}")
+                        n = (meta.get("longName") or meta.get("long_name")
+                             or meta.get("shortName") or meta.get("short_name") or "")
+                        if n:
+                            name_map[nid] = n
+                    except Exception:
+                        pass
+            for item in items:
+                nm = name_map.get(bytes.fromhex(item["sub"]))
+                if nm:
+                    item["mesh_name"] = nm
+        except Exception:
+            pass
 
     return {"ok": True, "now": nowi, "items": items}
 
@@ -1460,6 +1505,12 @@ from typing import Optional
 import hashlib
 import json
 
+@app.post("/admin/agent/heartbeat")
+def agent_heartbeat(fabric: str = Body(..., embed=True)):
+    _agent_heartbeats[fabric.lower()] = time.time()
+    return {"ok": True}
+
+
 class MeshGatewayIn(BaseModel):
     node_num: int
     port: Optional[str] = None
@@ -1686,6 +1737,17 @@ def rcp_nodes(limit: int = 200):
                 or mesh_long_name
             )
             break
+
+        # Fallback: rcp_mesh_node has names from the nodes_upsert path even when transport meta doesn't
+        if (mesh_short_name is None and mesh_long_name is None) and mesh_node_num is not None:
+            mn = keyring_store.db.execute(
+                "SELECT short_name, long_name FROM rcp_mesh_node "
+                "WHERE fabric='meshtastic' AND node_num=? LIMIT 1",
+                (int(mesh_node_num),),
+            ).fetchone()
+            if mn:
+                mesh_short_name = mn[0] or mesh_short_name
+                mesh_long_name = mn[1] or mesh_long_name
 
         items.append({
             "node_id": node_id.hex(),
@@ -2188,12 +2250,17 @@ _flash_lock = Lock()
 _flash_lines: list = []
 _flash_running = False
 
+_agent_heartbeats: dict[str, float] = {}  # fabric → unix timestamp
+
 
 class FlashStartIn(BaseModel):
     port: str
     firmware_url: str
     flash_addr: str = "0x0"
     baud: int = 460800
+    zip_entry: str = ""   # if set: firmware_url is a .zip; extract this entry before flashing
+    full_erase: bool = False        # if True: download all parts → erase → multi-region flash
+    factory_parts: list = []       # [{zip_entry: str, addr: str}, ...]
 
 
 def _flash_emit(line: str) -> None:
@@ -2201,13 +2268,11 @@ def _flash_emit(line: str) -> None:
     print(f"[FLASH] {line}", flush=True)
 
 
-def _run_esptool(port: str, bin_path: str, addr: str, baud: int) -> None:
-    cmd = [
-        sys.executable, "-m", "esptool",
-        "--port", port,
-        "--baud", str(baud),
-        "write_flash", addr, bin_path,
-    ]
+def _run_esptool(port: str, parts: list, baud: int) -> None:
+    # parts = [(addr, bin_path), ...]
+    cmd = [sys.executable, "-m", "esptool", "--port", port, "--baud", str(baud), "write_flash"]
+    for addr, path in parts:
+        cmd += [addr, path]
     _flash_emit("$ " + " ".join(cmd))
     try:
         proc = subprocess.Popen(
@@ -2227,29 +2292,113 @@ def _run_esptool(port: str, bin_path: str, addr: str, baud: int) -> None:
         _flash_emit("ERROR: esptool not found — is it installed? (pip install esptool)")
 
 
-def _do_flash(port: str, firmware_url: str, flash_addr: str, baud: int) -> None:
+def _run_erase(port: str, baud: int) -> bool:
+    cmd = [sys.executable, "-m", "esptool", "--port", port, "--baud", str(baud), "erase-flash"]
+    _flash_emit("$ " + " ".join(cmd))
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for line in proc.stdout:
+            _flash_emit(line.rstrip())
+        proc.wait()
+        if proc.returncode == 0:
+            _flash_emit("✓ Erase complete — ready to flash.")
+            return True
+        _flash_emit(f"✗ erase_flash exited with code {proc.returncode}")
+        return False
+    except FileNotFoundError:
+        _flash_emit("ERROR: esptool not found — is it installed? (pip install esptool)")
+        return False
+
+
+def _do_flash(port: str, firmware_url: str, flash_addr: str, baud: int,
+              zip_entry: str = "", full_erase: bool = False,
+              factory_parts: list | None = None) -> None:
     global _flash_running
     with _flash_lock:
         _flash_lines.clear()
         _flash_running = True
-    tmp_path = None
+    tmp_paths: list[str] = []
     try:
-        _flash_emit(f"Downloading firmware from {firmware_url} ...")
-        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
+        if full_erase:
+            if not factory_parts:
+                _flash_emit("ERROR: No factory parts defined for this board.")
+                _flash_emit("Use 'Flash Now' without 'Full erase' for a standard OTA update.")
+                return
+
+            import zipfile as _zf
+            # Step 1: Download platform zip and extract ALL factory parts BEFORE touching device
+            _flash_emit("Fetching factory binaries from platform zip ...")
+            _flash_emit(f"Downloading {firmware_url} ...")
+            with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as ztmp:
+                zip_tmp = ztmp.name
+            tmp_paths.append(zip_tmp)
+            req = urllib.request.Request(firmware_url, headers={"User-Agent": "rcpCodex/1.0"})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                with open(zip_tmp, "wb") as f:
+                    f.write(r.read())
+
+            extracted: list[tuple[str, str]] = []  # (addr, bin_path)
+            with _zf.ZipFile(zip_tmp) as zf:
+                names = zf.namelist()
+                for part in factory_parts:
+                    ze = part["zip_entry"]
+                    addr = part["addr"]
+                    if ze not in names:
+                        _flash_emit(f"ERROR: {ze} not found in platform zip.")
+                        _flash_emit("Your device has NOT been erased — it is safe.")
+                        return
+                    _flash_emit(f"  Extracting {ze} ...")
+                    data = zf.read(ze)
+                    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as btmp:
+                        btmp.write(data)
+                        extracted.append((addr, btmp.name))
+                        tmp_paths.append(btmp.name)
+
+            # Step 2: All binaries verified on disk — NOW safe to erase
+            _flash_emit("--- Step 1/2: Full chip erase ---")
+            ok = _run_erase(port, baud)
+            if not ok:
+                _flash_emit("Erase failed. Device firmware may still be intact.")
+                return
+
+            # Step 3: Flash all 3 regions in one esptool write_flash call
+            _flash_emit(f"--- Step 2/2: Writing factory image ({len(extracted)} regions) ---")
+            for addr, _ in extracted:
+                ze = next(p["zip_entry"] for p in factory_parts if p["addr"] == addr)
+                _flash_emit(f"  {addr} ← {ze}")
+            _run_esptool(port, extracted, baud)
+            return
+
+        suffix = ".zip" if zip_entry else ".bin"
+        _flash_emit(f"Downloading {'zip' if zip_entry else 'firmware'} from {firmware_url} ...")
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
             tmp_path = tmp.name
+        tmp_paths.append(tmp_path)
         req = urllib.request.Request(firmware_url, headers={"User-Agent": "rcpCodex/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=120) as r:
             with open(tmp_path, "wb") as f:
                 f.write(r.read())
-        _flash_emit(f"Downloaded. Flashing {port} @ {baud} baud, addr={flash_addr}")
-        _run_esptool(port, tmp_path, flash_addr, baud)
+        if zip_entry:
+            import zipfile
+            _flash_emit(f"Extracting {zip_entry} from zip ...")
+            with zipfile.ZipFile(tmp_path) as zf:
+                data = zf.read(zip_entry)
+            import os as _os
+            _os.unlink(tmp_path)
+            tmp_paths.remove(tmp_path)
+            with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp2:
+                tmp2.write(data)
+                tmp_path = tmp2.name
+            tmp_paths.append(tmp_path)
+        _flash_emit(f"Ready. Flashing {port} @ {baud} baud, addr={flash_addr}")
+        _run_esptool(port, [(flash_addr, tmp_path)], baud)
     except Exception as exc:
         _flash_emit(f"ERROR: {exc}")
     finally:
-        if tmp_path:
+        import os as _os
+        for p in tmp_paths:
             try:
-                import os as _os
-                _os.unlink(tmp_path)
+                _os.unlink(p)
             except Exception:
                 pass
         _flash_running = False
@@ -2267,7 +2416,7 @@ def _do_flash_from_file(port: str, file_data: bytes, flash_addr: str, baud: int)
             tmp.write(file_data)
             tmp_path = tmp.name
         _flash_emit(f"Flashing {port} @ {baud} baud, addr={flash_addr}")
-        _run_esptool(port, tmp_path, flash_addr, baud)
+        _run_esptool(port, [(flash_addr, tmp_path)], baud)
     except Exception as exc:
         _flash_emit(f"ERROR: {exc}")
     finally:
@@ -2464,6 +2613,13 @@ def flash_mt_boards(tag: str):
     if manifest is None:
         return JSONResponse({"ok": False, "error": "Could not fetch board manifest"}, status_code=502)
 
+    BLEOTA_ENTRY = {
+        "esp32s3": "bleota-s3.bin",
+        "esp32":   "bleota.bin",
+        "esp32c3": "bleota-c3.bin",
+        "esp32c6": "bleota-c6.bin",
+    }
+
     boards = []
     for t in manifest.get("targets", []):
         board = t["board"]
@@ -2472,13 +2628,23 @@ def flash_mt_boards(tag: str):
             continue
         plabel = PLATFORM_LABELS.get(platform, platform.upper())
         display = board.replace("-", " ").title() + f"  [{plabel}]"
-        bin_url = f"{BASE}/firmware-{board}-{version}.bin"
+        zip_url = f"{BASE}/firmware-{platform}-{version}.zip"
+        zip_entry = f"firmware-{board}-{version}.bin"
+        bleota = BLEOTA_ENTRY.get(platform)
+        factory_parts = [
+            {"zip_entry": f"firmware-{board}-{version}.bin", "addr": "0x0"},
+        ]
+        if bleota:
+            factory_parts.append({"zip_entry": bleota, "addr": "0x340000"})
+        factory_parts.append({"zip_entry": f"littlefs-{board}-{version}.bin", "addr": "0x670000"})
         boards.append({
             "board": board,
             "platform": platform,
             "platform_label": plabel,
             "display_name": display,
-            "url": bin_url,
+            "url": zip_url,
+            "zip_entry": zip_entry,
+            "factory_parts": factory_parts,
             "flash_addr": "0x10000",
         })
     boards.sort(key=lambda b: b["board"])
@@ -2489,7 +2655,8 @@ def flash_mt_boards(tag: str):
 async def flash_start(payload: FlashStartIn, bg: BackgroundTasks):
     if _flash_running:
         return JSONResponse({"ok": False, "error": "flash already running"}, status_code=409)
-    bg.add_task(_do_flash, payload.port, payload.firmware_url, payload.flash_addr, payload.baud)
+    bg.add_task(_do_flash, payload.port, payload.firmware_url, payload.flash_addr, payload.baud,
+                payload.zip_entry, payload.full_erase, payload.factory_parts)
     return {"ok": True}
 
 

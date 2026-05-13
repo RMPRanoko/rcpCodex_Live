@@ -382,8 +382,10 @@ def main():
 
             last_dir = 0.0
             last_tel = 0.0
+            last_hb  = 0.0
             DIR_EVERY = float(os.environ.get("RCP_DIR_EVERY", "15"))
             TEL_EVERY = float(os.environ.get("RCP_TELEMETRY_EVERY", "15"))
+            HEARTBEAT_EVERY = 30.0
 
             while True:
                 now_s = time.time()
@@ -403,6 +405,18 @@ def main():
                         poll_telemetry(iface)
                     except Exception as e:
                         print("[MESH] telemetry error:", repr(e), flush=True)
+
+                # Agent heartbeat — tells dashboard USB is connected even before mesh traffic
+                if now_s - last_hb >= HEARTBEAT_EVERY:
+                    last_hb = now_s
+                    try:
+                        requests.post(
+                            f"{RCP_API}/admin/agent/heartbeat",
+                            json={"fabric": "meshtastic"},
+                            timeout=HTTP_TIMEOUT,
+                        )
+                    except Exception:
+                        pass
 
                 # poll for outbound jobs...
                 try:

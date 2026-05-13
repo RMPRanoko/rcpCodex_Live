@@ -14,6 +14,7 @@ UI_HTML = r"""<!doctype html>
     th, td { text-align: left; padding: 6px; border-bottom: 1px solid #eee; vertical-align: top; }
     .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #ccc; font-size: 11px; }
     .TRUSTED { border-color: #3aa655; color: #2a8b45; }
+    .NEUTRAL { border-color: #2266cc; color: #2266cc; }
     .UNKNOWN { border-color: #999; color: #666; }
     .FLAGGED { border-color: #cc7700; color: #cc7700; background: rgba(204,119,0,.06); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
@@ -388,6 +389,10 @@ UI_HTML = r"""<!doctype html>
           </div>
         </details>
 
+        <div style="margin-top:10px; display:flex; align-items:center; gap:8px;">
+          <input type="checkbox" id="flash_full_erase" />
+          <label for="flash_full_erase" style="font-size:12px; color:#555; cursor:pointer;">Full erase before flash <span class="muted" style="font-size:11px;">(fixes stuck/non-booting after upgrade)</span></label>
+        </div>
         <button id="flash_start_btn" style="width:100%; margin-top:12px; padding:10px; background:#1a1a2e; color:white; border:none; border-radius:10px; font-size:13px; cursor:pointer; font-weight:500;">⚡ Flash Now</button>
         <div id="flash_status" class="muted" style="margin-top:8px; font-size:12px;"></div>
       </div>
@@ -430,6 +435,15 @@ const SUBJECTS_PAGE_SIZE = 15;
 function short(hex) {
   if (!hex) return "";
   return hex.slice(0, 8) + "…" + hex.slice(-6);
+}
+
+function meshNameForSub(subHex) {
+  const n = (MESH_NODES || []).find(m => m.rcp_node_id === subHex);
+  return n ? (n.long_name || n.short_name || null) : null;
+}
+
+function displayLabel(it) {
+  return it.label || it.mesh_name || meshNameForSub(it.sub || it.node_id) || short(it.sub || it.node_id);
 }
 
 function normalizeNodeRef(s) {
@@ -915,16 +929,20 @@ async function fetchPath(toIdHex) {
   // Trust-based node color
   const trustStatus = NODE_TRUST_MAP[idHex] || "UNKNOWN";
   const nodeColor = trustStatus === "TRUSTED" ? "rgb(58,166,85)"
-                  : trustStatus === "FLAGGED" ? "rgb(204,119,0)"
+                  : trustStatus === "NEUTRAL"  ? "rgb(34,102,204)"
+                  : trustStatus === "FLAGGED"  ? "rgb(204,119,0)"
                   : "rgb(255,255,255)";
-  const nodeFillOpacity = (trustStatus === "TRUSTED" || trustStatus === "FLAGGED") ? "0.25" : "0.10";
+  const nodeFillOpacity = (trustStatus === "UNKNOWN") ? "0.10" : "0.25";
   const nodeStroke = nodeColor;
 
   // glow strength: 0..1
   const glow = Math.min(1, deg / 6);
   const haloR = r + 6 + glow * 10;
   const haloOpacity = (0.10 + glow * 0.25).toFixed(3);
-  const haloColor = trustStatus === "TRUSTED" ? "rgb(58,166,85)" : trustStatus === "FLAGGED" ? "rgb(204,119,0)" : "rgb(80,160,255)";
+  const haloColor = trustStatus === "TRUSTED" ? "rgb(58,166,85)"
+                  : trustStatus === "NEUTRAL"  ? "rgb(34,102,204)"
+                  : trustStatus === "FLAGGED"  ? "rgb(204,119,0)"
+                  : "rgb(80,160,255)";
 
   const isTarget = (MESH_TARGET === idHex);
 
@@ -1251,12 +1269,16 @@ async function refreshSubjects() {
 function renderTierSummary() {
   const el = document.getElementById("trustTierSummary");
   if (!el) return;
-  const counts = { TRUSTED: 0, UNKNOWN: 0, FLAGGED: 0 };
-  for (const it of SUBJECTS) counts[it.best_status] = (counts[it.best_status] || 0) + 1;
+  const counts = { TRUSTED: 0, NEUTRAL: 0, UNKNOWN: 0, FLAGGED: 0 };
+  for (const it of SUBJECTS) {
+    const s = it.best_status || "UNKNOWN";
+    counts[s] = (counts[s] || 0) + 1;
+  }
   el.innerHTML = [
     counts.TRUSTED ? `<span class="pill TRUSTED">✓ ${counts.TRUSTED} trusted</span>` : "",
+    counts.NEUTRAL ? `<span class="pill NEUTRAL">~ ${counts.NEUTRAL} neutral</span>` : "",
     counts.FLAGGED ? `<span class="pill FLAGGED">⚠ ${counts.FLAGGED} flagged</span>` : "",
-    `<span class="pill UNKNOWN">${counts.UNKNOWN} unknown</span>`,
+    counts.UNKNOWN ? `<span class="pill UNKNOWN">${counts.UNKNOWN} unknown</span>` : "",
   ].filter(Boolean).join(" ");
 }
 
@@ -1500,16 +1522,17 @@ function meshRoomIdFor(fabric, node) {
 
 function meshRoomNameFor(fabric, node) {
   const f = (fabric || "").toLowerCase();
+  const humanName = node.long_name || node.longName || node.short_name || node.shortName || null;
   if (f === "meshcore") {
-    return `DM: meshcore:${node.node_id || node.selector || node.node_num}`;
+    return humanName ? `DM: ${humanName}` : `DM: meshcore:${node.node_id || node.selector || node.node_num}`;
   }
   if (f === "meshtastic") {
-    return `DM: mt:${node.node_num}`;
+    return humanName ? `DM: ${humanName}` : `DM: mt:${node.node_num}`;
   }
   if (f === "lxmf") {
-    return `DM: lxmf:${node.node_id || node.selector || "unknown"}`;
+    return humanName ? `DM: ${humanName}` : `DM: lxmf:${node.node_id || node.selector || "unknown"}`;
   }
-  return `DM: ${f}:${node.node_id || node.selector || node.node_num}`;
+  return humanName ? `DM: ${humanName}` : `DM: ${f}:${node.node_id || node.selector || node.node_num}`;
 }
 
 async function openDmForFabric(fabric, node) {
@@ -1960,15 +1983,15 @@ function renderSubjects() {
   for (const it of pageItems) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td class="mono link" data-node="${it.sub}">${short(it.sub)}</td>
+      <td class="mono link" data-node="${it.sub}" title="${it.sub}">${short(it.sub)}</td>
       <td>${it._fallback ? `<span class="muted">live</span>` : (it.label_override ? `<span class="badge">local</span>` : `<span class="muted">kam</span>`)}</td>
-      <td>${esc(dash(it.label))}</td>
+      <td>${esc(displayLabel(it))}</td>
       <td>${esc(dash(it.zone))}</td>
       <td class="mono">${esc(dash(it.role))}</td>
       <td>${it.last_ts ? tsToLocal(it.last_ts) : "—"}</td>
       <td>${it.tam_count ?? 0}</td>
       <td><span class="pill ${it.best_status || "UNKNOWN"}">${it.best_status || "UNKNOWN"}</span></td>
-      <td>${it.best_score ?? 0}</td>
+      <td>${it.best_score ?? 0}${(() => { const ws = it.services?.global?.warn_score || 0; return ws > 0 ? ` <span style="color:#cc7700;font-size:10px;" title="warn score: ${ws}">&#9888;${ws}</span>` : ""; })()}</td>
     `;
     tbody.appendChild(tr);
   }
@@ -2323,9 +2346,15 @@ const transportBadges = transports.length
   }
 
   const trustLines = Object.entries(trust).map(([svc, sdata]) => {
+    const warnS = sdata.warn_score || 0;
+    const warnSig = sdata.warn_signers || 0;
+    const warnLine = warnS > 0
+      ? `<div class="muted">warn</div><div style="color:#cc7700">${esc(String(warnS))} (${esc(String(warnSig))} signer(s)) — needs &#8805;50 + &#8805;2 signers for FLAGGED</div>`
+      : "";
     return `<div class="kv"><div class="muted">svc</div><div class="mono">${esc(svc)}</div>
             <div class="muted">status</div><div><span class="pill ${esc(sdata.status)}">${esc(sdata.status)}</span></div>
-            <div class="muted">score</div><div>${esc(sdata.score)}</div></div><div class="sep"></div>
+            <div class="muted">score</div><div>${esc(sdata.score)}</div>
+            ${warnLine}</div><div class="sep"></div>
             <div class="muted">why</div><div class="muted">${esc(sdata.explain || "")}</div>`;
   }).join("");
 
@@ -2378,9 +2407,14 @@ const miniMesh = `
   ${miniList(top.in_vouch,  "← Inbound vouch")}
 `;
 
+  const nodeDisplayName = (kam?.label) || meshNameForSub(idHex) || short(idHex);
+  const nameIsHex = nodeDisplayName === short(idHex);
   body.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
-    <div class="mono" style="font-size:14px;">${short(idHex)}</div>
+    <div>
+      <div style="font-size:14px; font-weight:600;">${esc(nodeDisplayName)}</div>
+      ${!nameIsHex ? `<div class="mono muted" style="font-size:11px;" title="${esc(idHex)}">${short(idHex)}</div>` : ""}
+    </div>
     <div style="display:flex; gap:8px; align-items:center;">
       ${canDM ? `<button id="btnDM" class="btn">Message</button>` : ``}
       <button id="btnEditLabel" class="btn">Edit label</button>
@@ -3173,6 +3207,8 @@ function flashFilterBoards() {
       const o = document.createElement("option");
       o.value = b.url;
       o.dataset.flashAddr = b.flash_addr;
+      o.dataset.zipEntry = b.zip_entry || "";
+      o.dataset.factoryParts = JSON.stringify(b.factory_parts || []);
       o.textContent = b.display_name;
       og.appendChild(o);
     });
@@ -3214,11 +3250,12 @@ function flashAssetChanged() {
 }
 
 async function flashStart() {
-  const port     = document.getElementById("flash_port").value;
-  const assetUrl = document.getElementById("flash_asset").value;
-  const file     = document.getElementById("flash_file").files[0];
-  const addr     = document.getElementById("flash_addr").value || "0x0";
-  const baud     = parseInt(document.getElementById("flash_baud").value) || 460800;
+  const port      = document.getElementById("flash_port").value;
+  const assetUrl  = document.getElementById("flash_asset").value;
+  const file      = document.getElementById("flash_file").files[0];
+  const addr      = document.getElementById("flash_addr").value || "0x0";
+  const baud      = parseInt(document.getElementById("flash_baud").value) || 460800;
+  const fullErase = !!document.getElementById("flash_full_erase")?.checked;
 
   if (!port) { alert("Select a serial port first."); return; }
   if (!assetUrl && !file) { alert("Select a device/board or upload a .bin file."); return; }
@@ -3237,10 +3274,14 @@ async function flashStart() {
       fd.append("file", file);
       resp = await fetch(`${API}/flash/upload`, { method: "POST", body: fd });
     } else {
+      const flashOpt = document.getElementById("flash_asset").options[
+        document.getElementById("flash_asset").selectedIndex];
+      const zipEntry = flashOpt?.dataset?.zipEntry || "";
+      const factoryParts = JSON.parse(flashOpt?.dataset?.factoryParts || "[]");
       resp = await fetch(`${API}/flash/start`, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({port, firmware_url: assetUrl, flash_addr: addr, baud}),
+        body: JSON.stringify({port, firmware_url: assetUrl, flash_addr: addr, baud, zip_entry: zipEntry, full_erase: fullErase, factory_parts: factoryParts}),
       });
     }
     const d = await resp.json();
@@ -3255,11 +3296,12 @@ async function flashStart() {
 }
 
 function startFlashPoll() {
-  if (FLASH_POLL_IV) clearInterval(FLASH_POLL_IV);
-  FLASH_POLL_IV = setInterval(pollFlashOutput, 500);
+  if (FLASH_POLL_IV) clearTimeout(FLASH_POLL_IV);
+  FLASH_POLL_IV = setTimeout(pollFlashOutput, 500);
 }
 
 async function pollFlashOutput() {
+  FLASH_POLL_IV = null;
   try {
     const d = await fetch(`${API}/flash/output?since=${FLASH_OFFSET}`).then(r => r.json());
     if (d.lines && d.lines.length) {
@@ -3268,13 +3310,14 @@ async function pollFlashOutput() {
       pre.scrollTop = pre.scrollHeight;
       FLASH_OFFSET = d.total;
     }
-    if (!d.running && FLASH_OFFSET >= d.total && FLASH_POLL_IV) {
-      clearInterval(FLASH_POLL_IV);
-      FLASH_POLL_IV = null;
+    if (!d.running && FLASH_OFFSET >= d.total) {
       document.getElementById("flash_status").textContent = "Done.";
+      return;
     }
+    FLASH_POLL_IV = setTimeout(pollFlashOutput, 500);
   } catch(e) {
     console.error("pollFlashOutput:", e);
+    FLASH_POLL_IV = setTimeout(pollFlashOutput, 1000);
   }
 }
 

@@ -313,7 +313,8 @@ async def run_agent(port: str) -> None:
 
     log.info("starting main loop")
 
-    dir_last = tel_last = 0.0
+    dir_last = tel_last = hb_last = 0.0
+    HEARTBEAT_EVERY = 30.0
 
     while True:
         now = time.time()
@@ -328,6 +329,10 @@ async def run_agent(port: str) -> None:
             except Exception as exc:
                 log.warning("telemetry error: %r", exc)
             tel_last = now
+
+        if now - hb_last >= HEARTBEAT_EVERY:
+            http_post("/admin/agent/heartbeat", {"fabric": "meshcore"})
+            hb_last = now
 
         # Drain TX queue
         try:
