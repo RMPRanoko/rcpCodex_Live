@@ -51,14 +51,14 @@ services:
       RCP_MC_ROOM_ID: ops
       RCP_MC_CHAN: 0
       # Set RCP_MC_PORT to your Meshcore radio's serial path, e.g.:
-      # RCP_MC_PORT: /dev/serial/by-id/usb-...
+      RCP_MC_PORT: /dev/serial/by-id/usb-Nordic_NRF52_DK_C9446B6CF5828F88-if00
       RCP_MC_RECONNECT_SEC: 5
       RCP_HTTP_TIMEOUT: 10.0
       RCP_MC_DIR_EVERY: 30
       RCP_MC_TEL_EVERY: 30
     # Uncomment and adjust to match your Meshcore radio device:
-    # devices:
-    #   - "/dev/ttyUSB1:/dev/ttyUSB1"
+    devices:
+      - "/dev/ttyACM0:/dev/ttyACM0"
     volumes:
       - /dev/serial/by-id:/dev/serial/by-id:ro
 

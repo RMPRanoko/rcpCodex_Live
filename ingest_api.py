@@ -161,24 +161,25 @@ def make_msg_id(fabric: str, src: str | None, ts: int, body: str) -> str:
     h.update((body or "").encode())
     return f"{fabric}:{h.hexdigest()[:24]}"
 
-def get_radio_health_snapshot(db):
+def get_radio_health_snapshot(db, fabric: str = "meshtastic"):
     now = _now()
+    fabric_lc = fabric.lower()
 
     mesh_row = db.execute("""
       SELECT node_num, node_id, short_name, long_name, last_heard_ts, snr, rssi, updated_ts
       FROM rcp_mesh_node
-      WHERE lower(fabric)='meshtastic'
+      WHERE lower(fabric)=?
       ORDER BY COALESCE(last_heard_ts, 0) DESC, updated_ts DESC
       LIMIT 1
-    """).fetchone()
+    """, (fabric_lc,)).fetchone()
 
     transport_rows = db.execute("""
         SELECT node_id, transport, status, source, last_seen_ts, meta_json
         FROM rcp_transport_last
-        WHERE lower(transport)='meshtastic'
+        WHERE lower(transport)=?
         ORDER BY COALESCE(last_seen_ts, 0) DESC
         LIMIT 12
-    """).fetchall()
+    """, (fabric_lc,)).fetchall()
 
     transport_row = transport_rows[0] if transport_rows else None
 
@@ -331,6 +332,8 @@ def get_radio_health_snapshot(db):
 
     transport_meta = {}
     transport_status = None
+    node_id = None
+    last_seen_ts = None
 
     if transport_row:
         node_id, transport, status, source, last_seen_ts, meta_json = transport_row
@@ -418,10 +421,13 @@ def get_radio_health_snapshot(db):
 
     # Fold in agent heartbeat: if the agent is alive and connected to the USB port,
     # use whichever timestamp is more recent — last mesh packet or last heartbeat.
-    hb_ts = _agent_heartbeats.get("meshtastic")
+    hb_ts = _agent_heartbeats.get(fabric_lc)
     if hb_ts is not None:
         hb_age = max(0, now - hb_ts)
         age = hb_age if age is None else min(age, hb_age)
+        # Expose heartbeat time as a synthetic last_packet_ts so the JS can show "Live" / ago()
+        if radio["last_packet_ts"] is None:
+            radio["last_packet_ts"] = int(hb_ts)
 
     # Important: this is "recent live radio link", not guaranteed literal USB cable state.
     if age is not None:
@@ -441,6 +447,33 @@ def get_radio_health_snapshot(db):
         radio["usb_connected"] = False
         network["online"] = False
         network["status"] = transport_status.title() if transport_status else "No telemetry"
+
+    # Meshcore-specific extras sourced from transport meta (self_info fields)
+    if fabric_lc == "meshcore":
+        freq_hz = transport_meta.get("freq")
+        bw_hz   = transport_meta.get("bw")
+        sf      = transport_meta.get("sf")
+        cr      = transport_meta.get("radio_cr")
+        txpow   = transport_meta.get("tx_power")
+
+        def _to_mhz(hz):
+            try:
+                return round(float(hz) / 1e6, 4)
+            except Exception:
+                return None
+
+        radio["radio_freq_mhz"]       = _to_mhz(freq_hz)
+        radio["radio_bw_hz"]          = int(bw_hz)   if bw_hz   is not None else None
+        radio["radio_sf"]             = int(sf)       if sf       is not None else None
+        radio["radio_cr"]             = int(cr)       if cr       is not None else None
+        radio["radio_tx_power_dbm"]   = int(txpow)   if txpow   is not None else None
+
+        cnt_row = db.execute(
+            "SELECT COUNT(*) FROM rcp_mesh_node WHERE lower(fabric)=?",
+            (fabric_lc,)
+        ).fetchone()
+        radio["contact_count"] = cnt_row[0] if cnt_row else 0
+
     return {"radio": radio, "network": network}
 
 @app.get("/health")
@@ -479,6 +512,21 @@ def health():
         "radio": snap.get("radio", {}),
         "network": snap.get("network", {}),
     }
+
+
+@app.get("/health/all")
+def health_all():
+    now = _now()
+    radios = []
+    for f in ("meshtastic", "meshcore", "lxmf"):
+        try:
+            snap = get_radio_health_snapshot(keyring_store.db, f)
+        except Exception:
+            continue
+        # Always include meshtastic (primary fabric); include others only if active
+        if f == "meshtastic" or _agent_heartbeats.get(f) or snap["radio"].get("last_packet_ts"):
+            radios.append({"fabric": f, **snap})
+    return {"ok": True, "time": now, "kam_count": keyring_store.count(), "radios": radios}
 
 from fastapi.responses import StreamingResponse
 import json
@@ -1508,6 +1556,7 @@ import json
 @app.post("/admin/agent/heartbeat")
 def agent_heartbeat(fabric: str = Body(..., embed=True)):
     _agent_heartbeats[fabric.lower()] = time.time()
+    print(f"[HEARTBEAT] fabric={fabric.lower()} ts={_agent_heartbeats[fabric.lower()]:.0f}", flush=True)
     return {"ok": True}
 
 

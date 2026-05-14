@@ -37,6 +37,7 @@ ROOM_ID         = os.environ.get("RCP_MC_ROOM_ID", "ops")
 CHANNEL         = int(os.environ.get("RCP_MC_CHAN", "0"))
 PORT            = os.environ.get("RCP_MC_PORT", "").strip()
 RECONNECT_SEC   = float(os.environ.get("RCP_MC_RECONNECT_SEC", "5"))
+BAUD_RATE       = int(os.environ.get("RCP_MC_BAUD", "115200"))
 DIR_EVERY       = float(os.environ.get("RCP_MC_DIR_EVERY", "30"))
 TEL_EVERY       = float(os.environ.get("RCP_MC_TEL_EVERY", "30"))
 HTTP_TIMEOUT    = float(os.environ.get("RCP_HTTP_TIMEOUT", "10"))
@@ -139,17 +140,13 @@ def push_contacts(mc: MeshCore) -> None:
 async def poll_telemetry(mc: MeshCore, self_info: dict) -> None:
     pub_hex = self_info.get("public_key", "")
     if not pub_hex:
+        log.warning("poll_telemetry: no public_key in self_info — skipping")
         return
     rcp_id = rcp_id_from_mc(pub_hex)
 
     bat_evt = None
     try:
-        bat_evt = await asyncio.wait_for(
-            asyncio.get_event_loop().run_in_executor(
-                None, lambda: mc.commands.device.get_bat()
-            ),
-            timeout=5,
-        )
+        bat_evt = await asyncio.wait_for(mc.commands.get_bat(), timeout=5)
     except Exception:
         pass
 
@@ -163,6 +160,7 @@ async def poll_telemetry(mc: MeshCore, self_info: dict) -> None:
         "freq":       self_info.get("radio_freq"),
         "bw":         self_info.get("radio_bw"),
         "sf":         self_info.get("radio_sf"),
+        "radio_cr":   self_info.get("radio_cr"),
         "tx_power":   self_info.get("tx_power"),
         "node_id":    pub_hex,
     }
@@ -268,46 +266,32 @@ def ingest_chan_msg(payload: dict) -> None:
 
 async def run_agent(port: str) -> None:
     log.info("connecting to %s", port)
-    cx = SerialConnection(port)
+    cx = SerialConnection(port, BAUD_RATE)
     mc = MeshCore(cx, only_error=False, default_timeout=10)
 
     await mc.connect()
     log.info("connected")
 
-    # Request device info
-    loop = asyncio.get_event_loop()
-    try:
-        await loop.run_in_executor(None, mc.commands.device.send_appstart)
-    except Exception:
-        pass
-
-    self_info_evt = mc.wait_for_event(EventType.SELF_INFO, timeout=10)
-    self_info     = self_info_evt.payload if self_info_evt else mc.self_info
+    # connect() already calls send_appstart() which triggers SELF_INFO event;
+    # the library populates mc.self_info via its internal subscription.
+    self_info = mc.self_info or {}
+    if not self_info:
+        evt = await mc.wait_for_event(EventType.SELF_INFO, timeout=5)
+        self_info = (evt.payload if evt else mc.self_info) or {}
 
     if self_info:
         register_gateway(self_info, port)
     else:
         log.warning("no SELF_INFO received — proceeding without gateway registration")
-        self_info = {}
 
-    # Subscribe to inbound messages (callbacks are sync wrappers that schedule tasks)
-    def on_dm(evt):
-        asyncio.get_event_loop().call_soon_threadsafe(
-            lambda: asyncio.ensure_future(asyncio.coroutine(lambda: ingest_dm(mc, evt.payload))())
-        )
-
-    def on_chan(evt):
-        asyncio.get_event_loop().call_soon_threadsafe(
-            lambda: asyncio.ensure_future(asyncio.coroutine(lambda: ingest_chan_msg(evt.payload))())
-        )
-
-    # Use sync callbacks — meshcore dispatches these in its reader loop
-    mc.subscribe(EventType.CONTACT_MSG_RECV, lambda evt: ingest_dm(mc, evt.payload))
-    mc.subscribe(EventType.CHANNEL_MSG_RECV, lambda evt: ingest_chan_msg(evt.payload))
+    # Subscribe to inbound messages
+    mc.subscribe(EventType.CONTACT_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_dm(mc, evt.payload)))
+    mc.subscribe(EventType.CHANNEL_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_chan_msg(evt.payload)))
 
     # Fetch initial contacts
     try:
-        await loop.run_in_executor(None, lambda: mc.commands.contact.get_contacts(timeout=10))
+        await mc.commands.get_contacts()
+        log.info("contacts loaded: %d", len(mc.contacts))
     except Exception as exc:
         log.warning("get_contacts error: %r", exc)
 
@@ -331,7 +315,8 @@ async def run_agent(port: str) -> None:
             tel_last = now
 
         if now - hb_last >= HEARTBEAT_EVERY:
-            http_post("/admin/agent/heartbeat", {"fabric": "meshcore"})
+            ok = http_post("/admin/agent/heartbeat", {"fabric": "meshcore"})
+            log.info("heartbeat -> %s", "ok" if ok else "FAILED")
             hb_last = now
 
         # Drain TX queue

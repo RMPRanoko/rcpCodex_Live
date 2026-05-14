@@ -103,37 +103,38 @@ UI_HTML = r"""<!doctype html>
     </div>
     <div class="muted" id="deviceHealthUpdated" style="font-size:12px;">Waiting for data…</div>
   </div>
+  <div id="healthFabricTabs" style="display:none; flex-wrap:wrap; gap:6px; margin-bottom:10px;"></div>
   <div id="deviceHealthGrid" style="display:grid; grid-template-columns:repeat(4, minmax(140px, 1fr)); gap:10px;">
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Radio Link</div>
+      <div class="muted" id="dhl_usb" style="font-size:11px;">Radio Link</div>
       <div id="dh_usb" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Battery</div>
+      <div class="muted" id="dhl_battery" style="font-size:11px;">Battery</div>
       <div id="dh_battery" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Packet Counters</div>
+      <div class="muted" id="dhl_txrx" style="font-size:11px;">Packet Counters</div>
       <div id="dh_txrx" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Network State</div>
+      <div class="muted" id="dhl_network" style="font-size:11px;">Network State</div>
       <div id="dh_network" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Channel Utilization</div>
+      <div class="muted" id="dhl_chutil" style="font-size:11px;">Channel Utilization</div>
       <div id="dh_chutil" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Air Utilization</div>
+      <div class="muted" id="dhl_airutil" style="font-size:11px;">Air Utilization</div>
       <div id="dh_airutil" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Signal</div>
+      <div class="muted" id="dhl_signal" style="font-size:11px;">Signal</div>
       <div id="dh_signal" style="margin-top:4px; font-weight:600;">—</div>
     </div>
     <div class="card" style="padding:10px;">
-      <div class="muted" style="font-size:11px;">Last Activity</div>
+      <div class="muted" id="dhl_lastpkt" style="font-size:11px;">Last Activity</div>
       <div id="dh_lastpkt" style="margin-top:4px; font-weight:600;">—</div>
     </div>
   </div>
@@ -708,6 +709,7 @@ function renderGpsMap() {
   }
 
   initGpsMap();
+  if (!GPS_LAYER) return;
   GPS_LAYER.clearLayers();
 
   const nowSec = MESH_NOW || Math.floor(Date.now() / 1000);
@@ -1160,6 +1162,55 @@ function renderDeviceHealth(health) {
     "deviceHealthUpdated",
     `Updated ${new Date().toLocaleTimeString()}`
   );
+
+  // Fabric-specific label + value overrides
+  const fabric = health.fabric || "meshtastic";
+  if (fabric === "meshcore") {
+    setText("dhl_battery", "TX Power");
+    setText("dh_battery",  radio?.radio_tx_power_dbm != null ? `${radio.radio_tx_power_dbm} dBm` : "—");
+
+    setText("dhl_txrx", "Contacts");
+    const cnt = radio?.contact_count ?? null;
+    setText("dh_txrx", cnt != null ? `${cnt} node${cnt !== 1 ? "s" : ""}` : "—");
+
+    setText("dhl_chutil", "Frequency");
+    setText("dh_chutil",  radio?.radio_freq_mhz != null ? `${radio.radio_freq_mhz} MHz` : "—");
+
+    setText("dhl_airutil", "BW / SF");
+    const bwStr = radio?.radio_bw_hz != null ? `${Math.round(radio.radio_bw_hz / 1000)} kHz` : null;
+    const sfStr = radio?.radio_sf    != null ? `SF${radio.radio_sf}` : null;
+    setText("dh_airutil", [bwStr, sfStr].filter(Boolean).join(" / ") || "—");
+
+    setText("dhl_signal", "Coding Rate");
+    setText("dh_signal",  radio?.radio_cr != null ? `4/${radio.radio_cr}` : "—");
+  } else {
+    setText("dhl_battery", "Battery");
+    setText("dhl_txrx",    "Packet Counters");
+    setText("dhl_chutil",  "Channel Utilization");
+    setText("dhl_airutil", "Air Utilization");
+    setText("dhl_signal",  "Signal");
+  }
+}
+
+function renderFabricTabs(radios) {
+  const bar = document.getElementById("healthFabricTabs");
+  if (!bar) return;
+  if (radios.length <= 1) { bar.style.display = "none"; return; }
+  bar.style.display = "flex";
+  bar.innerHTML = radios.map(r => {
+    const active = r.fabric === HEALTH_FABRIC;
+    const dot = r.network?.online ? "🟢" : "🔴";
+    return `<button onclick="selectHealthFabric('${r.fabric}')"
+      style="padding:3px 10px;border-radius:12px;border:1px solid ${active ? "#4a9eff" : "#555"};
+             background:${active ? "#1a3a5c" : "transparent"};color:#ccc;cursor:pointer;font-size:12px;">
+      ${dot} ${r.fabric}</button>`;
+  }).join("");
+}
+
+function selectHealthFabric(fabric) {
+  HEALTH_FABRIC = fabric;
+  const snap = HEALTH_RADIOS.find(r => r.fabric === fabric);
+  if (snap) { renderFabricTabs(HEALTH_RADIOS); renderDeviceHealth(snap); }
 }
 
 async function loadAll() {
@@ -1185,11 +1236,17 @@ async function loadAll() {
   } catch (e) {}
 
   try {
-    const health = await fetch(API + "/health").then(r => r.json());
+    const hAll = await fetch(API + "/health/all").then(r => r.json());
+    if (hAll?.radios?.length) {
+      HEALTH_RADIOS = hAll.radios;
+      if (!HEALTH_RADIOS.find(r => r.fabric === HEALTH_FABRIC))
+        HEALTH_FABRIC = HEALTH_RADIOS[0]?.fabric || "meshtastic";
+    }
+    const snap = HEALTH_RADIOS.find(r => r.fabric === HEALTH_FABRIC) || {};
     document.getElementById("status").textContent =
-      `OK • KAMs ${health.kam_count} • Server ${tsToLocal(health.time)}`;
-
-    renderDeviceHealth(health);
+      `OK • KAMs ${hAll.kam_count ?? "?"} • Server ${tsToLocal(hAll.time)}`;
+    renderFabricTabs(HEALTH_RADIOS);
+    if (Object.keys(snap).length) renderDeviceHealth(snap);
   } catch (e) {
     console.warn("initial health load failed", e);
     document.getElementById("status").textContent = "Connection issue loading dashboard.";
@@ -1219,10 +1276,17 @@ async function loadAll() {
 
 function startAutoRefresh() {
   if (AUTO_TICK) return;
-  AUTO_TICK = setInterval(async () => {
+  async function tick() {
     try {
-      const health = await fetch(API + "/health").then(r => r.json()).catch(() => null);
-      if (health) renderDeviceHealth(health);
+      const hAll = await fetch(API + "/health/all").then(r => r.json()).catch(() => null);
+      if (hAll?.radios?.length) {
+        HEALTH_RADIOS = hAll.radios;
+        if (!HEALTH_RADIOS.find(r => r.fabric === HEALTH_FABRIC))
+          HEALTH_FABRIC = HEALTH_RADIOS[0]?.fabric || "meshtastic";
+        const snap = HEALTH_RADIOS.find(r => r.fabric === HEALTH_FABRIC) || {};
+        renderFabricTabs(HEALTH_RADIOS);
+        if (Object.keys(snap).length) renderDeviceHealth(snap);
+      }
       await fetch(API + "/admin/sweep_offline?ttl_sec=300&degrade_sec=60", { method:"POST" }).catch(()=>{});
       await refreshObservedStats();
       await refreshSubjects();
@@ -1242,7 +1306,9 @@ function startAutoRefresh() {
     } catch (e) {
       console.warn("autoRefresh error", e);
     }
-  }, 5000);
+    AUTO_TICK = setTimeout(tick, 5000);
+  }
+  AUTO_TICK = setTimeout(tick, 5000);
 }
 
 async function refreshSubjects() {
@@ -3037,6 +3103,9 @@ let FLASH_POLL_IV = null;
 let FLASH_OFFSET = 0;
 let FLASH_RELEASES = [];
 let FLASH_ALL_BOARDS = [];
+
+let HEALTH_RADIOS = [];
+let HEALTH_FABRIC = "meshtastic";
 
 document.querySelectorAll("#flash_target_btns .mesh-fab-tab").forEach(btn => {
   btn.addEventListener("click", async () => {
