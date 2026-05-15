@@ -336,6 +336,7 @@ def main():
 
     print("[RCP] Entering main loop", flush=True)
 
+    hb_last = 0.0
     while True:
         try:
             ifaces = list(getattr(RNS.Transport, "interfaces", []) or [])
@@ -385,11 +386,13 @@ def main():
             except Exception as exc:
                 print(f"[LXMF] TX poll error: {exc}", flush=True)
 
-        # Agent heartbeat — tells dashboard agent is running
-        try:
-            requests.post(f"{RCP_API}/admin/agent/heartbeat", json={"fabric": "lxmf"}, timeout=HTTP_TIMEOUT)
-        except Exception:
-            pass
+        # Agent heartbeat — throttled to every 30 s
+        if time.time() - hb_last >= 30:
+            hb_last = time.time()
+            try:
+                requests.post(f"{RCP_API}/admin/agent/heartbeat", json={"fabric": "lxmf"}, timeout=HTTP_TIMEOUT)
+            except Exception:
+                pass
 
         time.sleep(POLL_SEC)
 

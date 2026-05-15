@@ -1556,7 +1556,6 @@ import json
 @app.post("/admin/agent/heartbeat")
 def agent_heartbeat(fabric: str = Body(..., embed=True)):
     _agent_heartbeats[fabric.lower()] = time.time()
-    print(f"[HEARTBEAT] fabric={fabric.lower()} ts={_agent_heartbeats[fabric.lower()]:.0f}", flush=True)
     return {"ok": True}
 
 
@@ -2492,51 +2491,131 @@ def _mt_platform_label(filename: str) -> str:
     return filename
 
 
-def _mc_device_label(filename: str) -> str:
-    """Parse: Heltec_E213_room_server-nightly-20260512-hash.bin → 'Heltec E213 · Room Server (merged)'"""
-    name = filename
-    if name.endswith(".bin"):
-        name = name[:-4]
+def _mc_parse_asset(filename: str) -> dict | None:
+    """Parse 'Heltec_v3_companion_radio_usb-v1.15.0-dee3e26[-merged].bin'.
+    Returns None for .uf2 files, source archives, or unrecognised names."""
+    import re as _re
+    if not filename.endswith(".bin"):
+        return None
+    name = filename[:-4]
     merged = name.endswith("-merged")
     if merged:
         name = name[:-7]
-    for sep in ("-nightly", "-release", "-stable", "-dev"):
-        idx = name.find(sep)
-        if idx >= 0:
-            name = name[:idx]
+    name = _re.sub(r"-v\d+\.\d+\.\d+-[0-9a-f]+$", "", name)
+    name = _re.sub(r"-nightly-\d+-[0-9a-f]+$", "", name)
+    SUBTYPES = ("companion_radio_usb", "companion_radio_ble", "room_server", "repeater")
+    fw_subtype = None
+    for st in SUBTYPES:
+        if name.endswith("_" + st):
+            fw_subtype = st
+            name = name[:-(len(st) + 1)]
             break
-    variants = ("room_server", "repeater", "client", "router", "sensor")
-    variant = None
-    for v in variants:
-        if name.endswith("_" + v):
-            variant = v.replace("_", " ").title()
-            name = name[: -(len(v) + 1)]
-            break
-    device = name.replace("_", " ")
-    label = f"{device} · {variant}" if variant else device
+    if fw_subtype is None:
+        return None
+    LABELS = {
+        "companion_radio_usb": "Companion USB",
+        "companion_radio_ble": "Companion BT",
+        "room_server":         "Room Server",
+        "repeater":            "Repeater",
+    }
+    label = f"{name.replace('_', ' ')} · {LABELS[fw_subtype]}"
     if merged:
         label += "  [full flash]"
-    return label
+    return {"board": name, "fw_subtype": fw_subtype, "display_name": label, "merged": merged}
+
+
+def _mc_device_label(filename: str) -> str:
+    return (_mc_parse_asset(filename) or {}).get("display_name", filename)
+
+
+_ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+
+
+@app.get("/admin/radio_ports")
+def get_radio_ports():
+    ports = {"meshcore": "", "meshtastic": ""}
+    try:
+        with open(_ENV_PATH) as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("RCP_MC_PORT="):
+                    ports["meshcore"] = line.split("=", 1)[1].strip()
+                elif line.startswith("RCP_MESH_PORT="):
+                    ports["meshtastic"] = line.split("=", 1)[1].strip()
+    except FileNotFoundError:
+        pass
+    return {"ok": True, "ports": ports}
+
+
+@app.post("/admin/radio_ports")
+def set_radio_ports(payload: dict = Body(...)):
+    mc   = (payload.get("meshcore")   or "").strip()
+    mesh = (payload.get("meshtastic") or "").strip()
+    lines = []
+    try:
+        with open(_ENV_PATH) as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        pass
+    out = []
+    mc_done = mesh_done = False
+    for line in lines:
+        if line.startswith("RCP_MC_PORT="):
+            out.append(f"RCP_MC_PORT={mc}\n"); mc_done = True
+        elif line.startswith("RCP_MESH_PORT="):
+            out.append(f"RCP_MESH_PORT={mesh}\n"); mesh_done = True
+        else:
+            out.append(line)
+    if not mc_done:   out.append(f"RCP_MC_PORT={mc}\n")
+    if not mesh_done: out.append(f"RCP_MESH_PORT={mesh}\n")
+    with open(_ENV_PATH, "w") as f:
+        f.writelines(out)
+    return {"ok": True}
 
 
 @app.get("/flash/ports")
 def flash_ports():
-    ports = []
-    try:
-        from serial.tools import list_ports
-        for p in list_ports.comports():
-            ports.append({"port": p.device, "desc": p.description})
-    except Exception:
-        pass
-    # Also resolve /dev/serial/by-id symlinks (covers containers with that volume mount)
+    # Build resolved_path → by_id_symlink map; track duplicates (CP2102 with no serial#)
+    by_id_map: dict[str, str] = {}
+    by_id_counts: dict[str, int] = {}
     try:
         import glob as _glob
         for link in sorted(_glob.glob("/dev/serial/by-id/*")):
             resolved = os.path.realpath(link)
-            if not any(p["port"] == resolved for p in ports):
-                ports.append({"port": resolved, "desc": os.path.basename(link)})
+            by_id_map[resolved] = link
+            by_id_counts[link] = by_id_counts.get(link, 0) + 1
     except Exception:
         pass
+
+    _SKIP = ("/dev/ttyAMA", "/dev/ttyS")
+    ports = []
+    try:
+        from serial.tools import list_ports
+        for p in list_ports.comports():
+            if any(p.device.startswith(s) for s in _SKIP):
+                continue
+            by_id = by_id_map.get(p.device)
+            if by_id and by_id_counts.get(by_id, 0) > 1:
+                by_id = None  # shared ID — not usable as stable path
+            ports.append({
+                "port":         by_id or p.device,
+                "resolved":     p.device,
+                "desc":         p.description,
+                "by_id":        by_id,
+                "duplicate_id": by_id is None and p.device in by_id_map,
+            })
+    except Exception:
+        pass
+
+    for resolved, link in by_id_map.items():
+        if any(resolved.startswith(s) for s in _SKIP):
+            continue
+        if not any(p["resolved"] == resolved for p in ports):
+            ports.append({
+                "port": link, "resolved": resolved,
+                "desc": os.path.basename(link), "by_id": link, "duplicate_id": False,
+            })
+
     return {"ok": True, "ports": ports}
 
 
@@ -2544,7 +2623,7 @@ def flash_ports():
 def flash_releases(target: str):
     repos = {
         "meshtastic": "meshtastic/firmware",
-        "meshcore": "marcelverdult/meshcore-nightly",
+        "meshcore": "meshcore-dev/MeshCore",
     }
     repo = repos.get(target)
     if not repo:
@@ -2584,31 +2663,34 @@ def flash_releases(target: str):
                     "assets": assets,
                 })
             else:
-                assets = [
-                    {
+                tag_name = rel["tag_name"]
+                if tag_name.startswith("companion-"):
+                    fw_type = "companion"
+                elif tag_name.startswith("repeater-"):
+                    fw_type = "repeater"
+                elif tag_name.startswith("room-server-"):
+                    fw_type = "room_server"
+                else:
+                    continue  # skip unrelated tags
+                assets = []
+                for a in rel.get("assets", []):
+                    parsed = _mc_parse_asset(a["name"])
+                    if parsed is None:
+                        continue
+                    assets.append({
                         "name": a["name"],
-                        "display_name": _mc_device_label(a["name"]),
+                        "display_name": parsed["display_name"],
                         "url": a["browser_download_url"],
-                    }
-                    for a in rel.get("assets", [])
-                    if a["name"].endswith(".bin")
-                    and "-merged" not in a["name"]  # separate merged from regular
-                ]
-                # Also include merged bins grouped after regulars
-                merged_assets = [
-                    {
-                        "name": a["name"],
-                        "display_name": _mc_device_label(a["name"]),
-                        "url": a["browser_download_url"],
-                    }
-                    for a in rel.get("assets", [])
-                    if a["name"].endswith("-merged.bin")
-                ]
+                        "board": parsed["board"],
+                        "fw_subtype": parsed["fw_subtype"],
+                        "merged": parsed["merged"],
+                    })
                 out.append({
-                    "tag": rel["tag_name"],
+                    "tag": tag_name,
                     "name": rel.get("name", ""),
                     "prerelease": prerelease,
-                    "assets": assets + merged_assets,
+                    "fw_type": fw_type,
+                    "assets": assets,
                 })
         return {"ok": True, "releases": out}
     except Exception as exc:

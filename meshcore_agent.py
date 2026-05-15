@@ -52,6 +52,14 @@ def rcp_id_from_mc(node_id_hex: str) -> str:
 
 
 def pick_port() -> str | None:
+    try:
+        r = requests.get(f"{RCP_API}/admin/radio_ports", timeout=3)
+        if r.status_code == 200:
+            assigned = r.json().get("ports", {}).get("meshcore", "").strip()
+            if assigned:
+                return assigned
+    except Exception:
+        pass
     if PORT:
         return PORT
     candidates = sorted(glob.glob("/dev/ttyUSB*")) + sorted(glob.glob("/dev/ttyACM*"))
@@ -297,7 +305,7 @@ async def run_agent(port: str) -> None:
 
     log.info("starting main loop")
 
-    dir_last = tel_last = hb_last = 0.0
+    dir_last = tel_last = hb_last = port_check_last = 0.0
     HEARTBEAT_EVERY = 30.0
 
     while True:
@@ -318,6 +326,14 @@ async def run_agent(port: str) -> None:
             ok = http_post("/admin/agent/heartbeat", {"fabric": "meshcore"})
             log.info("heartbeat -> %s", "ok" if ok else "FAILED")
             hb_last = now
+
+        # Reconnect if port assignment changed
+        if now - port_check_last >= 30.0:
+            expected = pick_port()
+            if expected and expected != port:
+                log.info("port assignment changed to %s — reconnecting", expected)
+                break
+            port_check_last = now
 
         # Drain TX queue
         try:

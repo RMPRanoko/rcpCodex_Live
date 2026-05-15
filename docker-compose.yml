@@ -13,7 +13,8 @@ services:
       RCP_DB_PATH: /data/rcp.db
     volumes:
       - ./data:/data
-      - /dev/serial/by-id:/dev/serial/by-id:ro
+      - /dev:/dev
+      - ./.env:/app/.env
 
   rcp-meshtastic-agent:
     build:
@@ -21,21 +22,21 @@ services:
       dockerfile: Dockerfile.agent
     container_name: rcp-meshtastic-agent
     restart: unless-stopped
+    privileged: true
     depends_on:
       - rcp-app
     environment:
       RCP_API: http://rcp-app:8788
       RCP_ROOM_ID: ops
       RCP_MESH_CHAN: 0
-      RCP_MESH_PORT: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+      # Port is read from .env — set via the Flash tab → Radio Port Assignment, or leave blank to auto-detect.
+      RCP_MESH_PORT: ${RCP_MESH_PORT:-}
       RCP_RECONNECT_SEC: 2.5
       RCP_HTTP_TIMEOUT: 10.0
       RCP_DIR_EVERY: 15
       RCP_TELEMETRY_EVERY: 15
-    devices:
-      - "/dev/ttyUSB0:/dev/ttyUSB0"
     volumes:
-      - /dev/serial/by-id:/dev/serial/by-id:ro
+      - /dev:/dev
 
   rcp-meshcore-agent:
     build:
@@ -44,23 +45,21 @@ services:
     container_name: rcp-meshcore-agent
     command: python meshcore_agent.py
     restart: unless-stopped
+    privileged: true
     depends_on:
       - rcp-app
     environment:
       RCP_API: http://rcp-app:8788
       RCP_MC_ROOM_ID: ops
       RCP_MC_CHAN: 0
-      # Set RCP_MC_PORT to your Meshcore radio's serial path, e.g.:
-      RCP_MC_PORT: /dev/serial/by-id/usb-Nordic_NRF52_DK_C9446B6CF5828F88-if00
+      # Port is read from .env — set via the Flash tab → Radio Port Assignment, or leave blank to auto-detect.
+      RCP_MC_PORT: ${RCP_MC_PORT:-}
       RCP_MC_RECONNECT_SEC: 5
       RCP_HTTP_TIMEOUT: 10.0
       RCP_MC_DIR_EVERY: 30
       RCP_MC_TEL_EVERY: 30
-    # Uncomment and adjust to match your Meshcore radio device:
-    devices:
-      - "/dev/ttyACM0:/dev/ttyACM0"
     volumes:
-      - /dev/serial/by-id:/dev/serial/by-id:ro
+      - /dev:/dev
 
   rcp-reticulum-agent:
     build:

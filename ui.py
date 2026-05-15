@@ -332,6 +332,31 @@ UI_HTML = r"""<!doctype html>
     <h2 style="margin:0 0 4px 0;">⚡ Flash Radio Firmware</h2>
     <div class="muted" style="margin-bottom:10px; font-size:12px;">Flash firmware directly from this control panel — no Chrome required. Flashing runs server-side on the Pi via esptool.</div>
 
+    <!-- Radio Port Assignment -->
+    <div class="card" style="margin-bottom:12px; background:#f8f9fa; border:1px solid #ddd;">
+      <h3 style="margin:0 0 8px 0; font-size:14px;">📌 Radio Port Assignment</h3>
+      <div class="muted" style="font-size:12px; margin-bottom:10px;">
+        Set the serial port for each radio agent. Use the stable <code>/dev/serial/by-id/…</code> paths — they don't change when you switch USB ports.
+        Click <b>Scan</b>, then click a port path below to copy it into the correct field. <b>Save</b> applies immediately — agents switch to the new ports on their next reconnect (within ~5 seconds).
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:8px;">
+        <div>
+          <div class="muted" style="font-size:11px; margin-bottom:3px;">Meshtastic Port</div>
+          <input id="rp_meshtastic" placeholder="/dev/serial/by-id/…" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
+        </div>
+        <div>
+          <div class="muted" style="font-size:11px; margin-bottom:3px;">Meshcore Port</div>
+          <input id="rp_meshcore" placeholder="/dev/serial/by-id/…" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <button id="rp_scan_btn" class="btn" style="white-space:nowrap;">🔍 Scan Ports</button>
+        <button id="rp_save_btn" class="btn" style="white-space:nowrap;">💾 Save</button>
+        <span id="rp_status" class="muted" style="font-size:12px;"></span>
+      </div>
+      <div id="rp_port_list" style="margin-top:8px; font-size:12px; color:#555;"></div>
+    </div>
+
     <!-- DFU / bootloader guidance -->
     <div style="background:#e8f4fd; border:1px solid #90caf9; border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:12px;">
       <b>Before flashing:</b> most ESP32 radios need to be put in bootloader mode first.
@@ -354,6 +379,12 @@ UI_HTML = r"""<!doctype html>
           <div style="display:flex; gap:6px;" id="flash_target_btns">
             <button class="mesh-fab-tab active" data-ftarget="meshtastic" style="white-space:nowrap;">📡 Meshtastic</button>
             <button class="mesh-fab-tab" data-ftarget="meshcore" style="white-space:nowrap;">🧩 Meshcore</button>
+          </div>
+          <div id="flash_mc_type_row" style="display:none; flex-wrap:wrap; gap:6px; margin-top:4px;">
+            <button class="mesh-fab-tab active" data-mctype="companion_radio_usb" style="white-space:nowrap;">📡 Companion USB</button>
+            <button class="mesh-fab-tab" data-mctype="companion_radio_ble" style="white-space:nowrap;">🔵 Companion BT</button>
+            <button class="mesh-fab-tab" data-mctype="repeater" style="white-space:nowrap;">🔁 Repeater</button>
+            <button class="mesh-fab-tab" data-mctype="room_server" style="white-space:nowrap;">🏠 Room Server</button>
           </div>
 
           <span class="muted">Release</span>
@@ -390,9 +421,12 @@ UI_HTML = r"""<!doctype html>
           </div>
         </details>
 
-        <div style="margin-top:10px; display:flex; align-items:center; gap:8px;">
+        <div id="flash_full_erase_wrap" style="margin-top:10px; display:flex; align-items:center; gap:8px;">
           <input type="checkbox" id="flash_full_erase" />
           <label for="flash_full_erase" style="font-size:12px; color:#555; cursor:pointer;">Full erase before flash <span class="muted" style="font-size:11px;">(fixes stuck/non-booting after upgrade)</span></label>
+        </div>
+        <div id="flash_mc_erase_note" style="display:none; font-size:12px; color:#555; margin-top:10px; padding:8px 10px; background:#fff8e1; border:1px solid #ffe082; border-radius:8px;">
+          For first-time Meshcore install, pick the <b>[full flash]</b> variant from the board list above — it writes the complete merged binary at 0x0. No separate erase step needed.
         </div>
         <button id="flash_start_btn" style="width:100%; margin-top:12px; padding:10px; background:#1a1a2e; color:white; border:none; border-radius:10px; font-size:13px; cursor:pointer; font-weight:500;">⚡ Flash Now</button>
         <div id="flash_status" class="muted" style="margin-top:8px; font-size:12px;"></div>
@@ -3103,6 +3137,7 @@ let FLASH_POLL_IV = null;
 let FLASH_OFFSET = 0;
 let FLASH_RELEASES = [];
 let FLASH_ALL_BOARDS = [];
+let FLASH_MC_TYPE = "companion_radio_usb";
 
 let HEALTH_RADIOS = [];
 let HEALTH_FABRIC = "meshtastic";
@@ -3112,6 +3147,11 @@ document.querySelectorAll("#flash_target_btns .mesh-fab-tab").forEach(btn => {
     document.querySelectorAll("#flash_target_btns .mesh-fab-tab").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
     FLASH_TARGET = btn.dataset.ftarget || "meshtastic";
+    const _ismc = FLASH_TARGET === "meshcore";
+    document.getElementById("flash_mc_type_row").style.display = _ismc ? "flex" : "none";
+    document.getElementById("flash_full_erase_wrap").style.display = _ismc ? "none" : "flex";
+    document.getElementById("flash_mc_erase_note").style.display = _ismc ? "block" : "none";
+    if (_ismc) document.getElementById("flash_full_erase").checked = false;
     document.getElementById("flash_board_search_wrap").style.display = "none";
     document.getElementById("flash_stability_note").style.display = "none";
     document.getElementById("flash_asset_note").style.display = "none";
@@ -3119,7 +3159,87 @@ document.querySelectorAll("#flash_target_btns .mesh-fab-tab").forEach(btn => {
   });
 });
 
+document.querySelectorAll("#flash_mc_type_row .mesh-fab-tab").forEach(btn => {
+  btn.addEventListener("click", async () => {
+    document.querySelectorAll("#flash_mc_type_row .mesh-fab-tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    FLASH_MC_TYPE = btn.dataset.mctype;
+    await flashFilterMcReleases();
+  });
+});
+
 document.getElementById("flash_scan_ports")?.addEventListener("click", flashScanPorts);
+
+// Radio Port Assignment card
+(async () => {
+  try {
+    const d = await fetch(API + "/admin/radio_ports").then(r => r.json());
+    if (d.ok) {
+      document.getElementById("rp_meshtastic").value = d.ports.meshtastic || "";
+      document.getElementById("rp_meshcore").value   = d.ports.meshcore   || "";
+    }
+  } catch(e) {}
+})();
+
+document.getElementById("rp_scan_btn")?.addEventListener("click", async () => {
+  const list = document.getElementById("rp_port_list");
+  list.textContent = "Scanning…";
+  try {
+    const d = await fetch(API + "/flash/ports").then(r => r.json());
+    const ports = d.ports || [];
+    if (!ports.length) { list.textContent = "No serial ports found."; return; }
+
+    const mc   = document.getElementById("rp_meshcore").value.trim();
+    const mesh = document.getElementById("rp_meshtastic").value.trim();
+    let warn = "";
+
+    if (ports.length >= 2 && (!mc || !mesh)) {
+      warn += `<div style="background:#fff3cd; border:1px solid #ffc107; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12px;">
+        ⚠️ <b>${ports.length} radios detected with at least one port unassigned.</b>
+        Both agents will auto-detect and may connect to the same device — causing the LED-flicker conflict.
+        Assign each radio below, then Save.
+      </div>`;
+    }
+    if (ports.some(p => p.duplicate_id)) {
+      warn += `<div style="background:#fff3cd; border:1px solid #ffc107; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12px;">
+        ⚠️ <b>These radios share the same USB ID</b> (CP2102 chip with no unique serial number).
+        Stable by-id paths are unavailable — use the ttyUSB paths below and keep each radio plugged into the same physical USB port.
+      </div>`;
+    }
+
+    list.innerHTML = warn + ports.map(p => {
+      const stablePath = p.by_id || p.port;
+      const pathLabel = p.by_id
+        ? `<span style="font-family:monospace; font-size:11px; color:#1a3a5c;">${p.by_id}</span> <span class="muted" style="font-size:10px;">(→ ${p.resolved})</span>`
+        : `<span style="font-family:monospace; font-size:11px;">${p.port}</span>`;
+      return `<div style="margin-bottom:6px; padding:6px 10px; background:#f5f5f5; border-radius:8px;">
+        <div style="color:#444; font-size:12px; margin-bottom:3px;">${p.desc || p.port}</div>
+        <div style="margin-bottom:4px;">${pathLabel}</div>
+        <div style="display:flex; gap:10px;">
+          <span style="font-size:11px; color:#4a9eff; cursor:pointer; text-decoration:underline;"
+            onclick="document.getElementById('rp_meshcore').value='${stablePath}'">[→ Set as Meshcore]</span>
+          <span style="font-size:11px; color:#888; cursor:pointer; text-decoration:underline;"
+            onclick="document.getElementById('rp_meshtastic').value='${stablePath}'">[→ Set as Meshtastic]</span>
+        </div>
+      </div>`;
+    }).join("");
+  } catch(e) { list.textContent = "Error scanning ports: " + e.message; }
+});
+
+document.getElementById("rp_save_btn")?.addEventListener("click", async () => {
+  const status = document.getElementById("rp_status");
+  const mc   = document.getElementById("rp_meshcore").value.trim();
+  const mesh = document.getElementById("rp_meshtastic").value.trim();
+  status.textContent = "Saving…";
+  try {
+    const d = await fetch(API + "/admin/radio_ports", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({meshcore: mc, meshtastic: mesh}),
+    }).then(r => r.json());
+    status.textContent = d.ok ? "✅ Saved — agents will switch to the new ports within a few seconds." : "Error: " + (d.error || "unknown");
+  } catch(e) { status.textContent = "Error: " + e.message; }
+});
 document.getElementById("flash_release")?.addEventListener("change", flashReleaseChanged);
 document.getElementById("flash_board_search")?.addEventListener("input", flashFilterBoards);
 document.getElementById("flash_asset")?.addEventListener("change", flashAssetChanged);
@@ -3156,6 +3276,10 @@ async function flashLoadReleases(target) {
   try {
     const d = await fetch(`${API}/flash/${target}/releases`).then(r => r.json());
     FLASH_RELEASES = d.releases || [];
+    if (target === "meshcore") {
+      await flashFilterMcReleases();
+      return;
+    }
     sel.innerHTML = '<option value="">— select release —</option>';
     const stable = FLASH_RELEASES.filter(r => !r.prerelease);
     const pre    = FLASH_RELEASES.filter(r =>  r.prerelease);
@@ -3172,7 +3296,7 @@ async function flashLoadReleases(target) {
     }
     if (pre.length) {
       const og = document.createElement("optgroup");
-      og.label = target === "meshcore" ? "🌙  Nightly Builds" : "⚠️  Beta / Pre-release";
+      og.label = "⚠️  Beta / Pre-release";
       pre.forEach(rel => {
         const o = document.createElement("option");
         o.value = rel.tag;
@@ -3188,6 +3312,48 @@ async function flashLoadReleases(target) {
     sel.innerHTML = '<option value="">— error loading releases —</option>';
     console.error("flashLoadReleases:", e);
   }
+}
+
+async function flashFilterMcReleases() {
+  const sel = document.getElementById("flash_release");
+  const typeMap = {
+    companion_radio_usb: "companion",
+    companion_radio_ble: "companion",
+    repeater:            "repeater",
+    room_server:         "room_server",
+  };
+  const wantType = typeMap[FLASH_MC_TYPE] || "companion";
+  const filtered = FLASH_RELEASES.filter(r => r.fw_type === wantType);
+  sel.innerHTML = '<option value="">— select release —</option>';
+  const stable = filtered.filter(r => !r.prerelease);
+  const pre    = filtered.filter(r =>  r.prerelease);
+  if (stable.length) {
+    const og = document.createElement("optgroup");
+    og.label = "✅  Stable Releases";
+    stable.forEach(rel => {
+      const o = document.createElement("option");
+      o.value = rel.tag;
+      o.textContent = rel.tag + (rel.name ? "  —  " + rel.name : "");
+      og.appendChild(o);
+    });
+    sel.appendChild(og);
+  }
+  if (pre.length) {
+    const og = document.createElement("optgroup");
+    og.label = "🌙  Nightly Builds";
+    pre.forEach(rel => {
+      const o = document.createElement("option");
+      o.value = rel.tag;
+      o.textContent = rel.tag + (rel.name ? "  —  " + rel.name : "");
+      og.appendChild(o);
+    });
+    sel.appendChild(og);
+  }
+  document.getElementById("flash_board_search_wrap").style.display = "none";
+  document.getElementById("flash_stability_note").style.display = "none";
+  document.getElementById("flash_asset").innerHTML = '<option value="">— select release first —</option>';
+  if (stable.length) { sel.value = stable[0].tag; await flashReleaseChanged(); }
+  else if (pre.length) { sel.value = pre[0].tag; await flashReleaseChanged(); }
 }
 
 async function flashReleaseChanged() {
@@ -3225,14 +3391,22 @@ async function flashReleaseChanged() {
   if (FLASH_TARGET === "meshtastic") {
     await flashLoadBoards(tag);
   } else {
-    // Meshcore — populate from stored assets
-    assetSel.innerHTML = '<option value="">— select device —</option>';
-    (rel.assets || []).forEach(a => {
-      const o = document.createElement("option");
-      o.value = a.url;
-      o.textContent = a.display_name || a.name;
-      assetSel.appendChild(o);
-    });
+    // Meshcore — filter by fw_subtype, load into FLASH_ALL_BOARDS, show search
+    const matchedAssets = (rel.assets || []).filter(a => a.fw_subtype === FLASH_MC_TYPE);
+    FLASH_ALL_BOARDS = matchedAssets.map(a => ({
+      board:          a.board,
+      display_name:   a.display_name,
+      url:            a.url,
+      flash_addr:     a.merged ? "0x0" : "0x10000",
+      platform_label: a.merged ? "Full Flash" : "App Only",
+      zip_entry:      "",
+      factory_parts:  [],
+    }));
+    searchWrap.style.display = "";
+    document.getElementById("flash_board_count").textContent =
+      `${FLASH_ALL_BOARDS.length} boards available`;
+    document.getElementById("flash_board_search").value = "";
+    flashFilterBoards();
   }
 }
 

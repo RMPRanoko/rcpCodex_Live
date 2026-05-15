@@ -43,12 +43,17 @@ def post_transport(sub_hex: str, status: str, meta: dict):
         print("[MESH] transport post exception:", repr(e), flush=True)
 
 def pick_port() -> str | None:
+    try:
+        r = requests.get(f"{RCP_API}/admin/radio_ports", timeout=3)
+        if r.status_code == 200:
+            assigned = r.json().get("ports", {}).get("meshtastic", "").strip()
+            if assigned:
+                return assigned
+    except Exception:
+        pass
     if PORT:
         return PORT
-    # common on Pi: /dev/ttyACM0 for ESP32-S3, sometimes /dev/ttyUSB0
-    candidates = []
-    candidates += sorted(glob.glob("/dev/ttyACM*"))
-    candidates += sorted(glob.glob("/dev/ttyUSB*"))
+    candidates = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/ttyUSB*"))
     return candidates[0] if candidates else None
 
 def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta: dict | None = None, room_id: str | None = None):
