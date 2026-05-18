@@ -140,15 +140,30 @@ UI_HTML = r"""<!doctype html>
   </div>
 </div>
 
-<div class="card" style="margin-top:8px; padding:10px 14px; display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-  <div>
-    <div style="font-size:13px; font-weight:600;">Federation Relay</div>
-    <div class="muted" style="font-size:12px;">Share trust data with other panels</div>
+<div class="card" style="margin-top:8px; padding:12px 14px;">
+  <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:8px;">
+    <div>
+      <div style="font-size:13px; font-weight:600;">Federation Relay</div>
+      <div class="muted" style="font-size:12px;">Share trust data with the global RemappedProtocol network</div>
+    </div>
+    <div id="fedTierBadge" style="display:none; font-size:11px; font-weight:700; padding:2px 8px; border-radius:20px; background:#e8f5e9; color:#2e7d32; border:1px solid #a5d6a7;">FREE</div>
+    <a href="https://portal.remappedprotocol.org" target="_blank" style="font-size:11px; color:#4a9eff; text-decoration:none; white-space:nowrap;">Register / Get API key →</a>
   </div>
-  <input id="fedRelayUrl" placeholder="https://other-panel/…" style="flex:1; min-width:200px; padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-  <button id="fedSaveBtn">Save</button>
-  <button id="fedSyncBtn">Sync now</button>
-  <div id="fedStatus" class="muted" style="font-size:12px;"></div>
+  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+    <div>
+      <div style="font-size:11px; color:#888; margin-bottom:3px;">Relay URL</div>
+      <input id="fedRelayUrl" placeholder="https://relay.remappedprotocol.org" style="width:100%; box-sizing:border-box; padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;" />
+    </div>
+    <div>
+      <div style="font-size:11px; color:#888; margin-bottom:3px;">API Key</div>
+      <input id="fedApiKey" type="password" placeholder="rcp_…" style="width:100%; box-sizing:border-box; padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;" />
+    </div>
+  </div>
+  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+    <button id="fedSaveBtn">Save</button>
+    <button id="fedSyncBtn">Sync now</button>
+    <div id="fedStatus" class="muted" style="font-size:12px;"></div>
+  </div>
 </div>
 
 <div class="layout" style="margin-top:12px;">
@@ -1262,9 +1277,15 @@ async function loadAll() {
   // Load federation config
   try {
     const fc = await fetch(API + "/federation/config").then(r => r.json());
-    if (fc.ok && fc.config.relay_url) {
-      const inp = document.getElementById("fedRelayUrl");
-      if (inp) inp.value = fc.config.relay_url;
+    if (fc.ok) {
+      if (fc.config.relay_url) {
+        const inp = document.getElementById("fedRelayUrl");
+        if (inp) inp.value = fc.config.relay_url;
+      }
+      if (fc.config.api_key) {
+        const inp = document.getElementById("fedApiKey");
+        if (inp) inp.value = fc.config.api_key;
+      }
     }
     updateFedStatus();
   } catch (e) {}
@@ -3577,6 +3598,17 @@ async function updateFedStatus() {
     const dot = st.healthy ? "🟢" : "🔴";
     const ago = st.last_sync_ts > 0 ? `synced ${tsAgo(st.last_sync_ts)}` : "never synced";
     el.textContent = `${dot} ${ago}${st.last_error ? " · " + st.last_error : ""}`;
+    // Show tier badge if known
+    if (st.tier) {
+      const badge = document.getElementById("fedTierBadge");
+      if (badge) {
+        badge.textContent = st.tier.toUpperCase();
+        badge.style.display = "";
+        badge.style.background = st.tier === "paid" ? "#e3f2fd" : "#e8f5e9";
+        badge.style.color      = st.tier === "paid" ? "#1565c0" : "#2e7d32";
+        badge.style.border     = st.tier === "paid" ? "1px solid #90caf9" : "1px solid #a5d6a7";
+      }
+    }
   } catch {}
 }
 
@@ -3589,10 +3621,11 @@ function tsAgo(ts) {
 
 document.getElementById("fedSaveBtn")?.addEventListener("click", async () => {
   const url = document.getElementById("fedRelayUrl")?.value.trim() || "";
+  const key = document.getElementById("fedApiKey")?.value.trim() || "";
   await fetch(API + "/federation/config", {
     method: "PUT",
     headers: {"Content-Type":"application/json"},
-    body: JSON.stringify({ relay_url: url, auto_sync_minutes: 30 }),
+    body: JSON.stringify({ relay_url: url, api_key: key, auto_sync_minutes: 30 }),
   }).catch(() => {});
   updateFedStatus();
 });

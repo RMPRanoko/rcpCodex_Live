@@ -51,6 +51,7 @@ app = FastAPI(title="RCP Control Plane", version="0.1")
 @app.on_event("startup")
 async def _startup():
     asyncio.create_task(_federation_sync_loop())
+    asyncio.create_task(_sighting_push_loop())
 
 # DB files (we are using ONE database file)
 DB_PATH = os.environ.get("RCP_DB_PATH", "rcp.db")
@@ -81,9 +82,10 @@ operator_identity.load_or_create(keyring_store)
 # Federation config (persisted in memory; survives restarts via env or PUT)
 _fed_config: dict = {
     "relay_url": os.environ.get("RCP_RELAY_URL", ""),
+    "api_key": os.environ.get("RCP_RELAY_KEY", ""),
     "auto_sync_minutes": int(os.environ.get("RCP_RELAY_SYNC_MIN", "30")),
 }
-_fed_status: dict = {"last_sync_ts": 0, "last_error": "", "ok": True}
+_fed_status: dict = {"last_sync_ts": 0, "last_error": "", "ok": True, "tier": ""}
 
 # Replay protection (in-memory)
 replay = ReplayGuard(max_ids=20000)
@@ -2886,12 +2888,11 @@ def tam_issue(payload: TamIssueIn):
     if relay_url and scope > 0:
         try:
             blob = tam.encode()
-            _requests.post(
-                relay_url.rstrip("/") + "/relay/tams",
-                data=blob,
-                headers={"Content-Type": "application/cbor"},
-                timeout=5,
-            )
+            hdrs = {"Content-Type": "application/cbor"}
+            if _fed_config.get("api_key"):
+                hdrs["X-RCP-Key"] = _fed_config["api_key"]
+            _requests.post(relay_url.rstrip("/") + "/relay/tams",
+                           data=blob, headers=hdrs, timeout=5)
         except Exception:
             pass
 
@@ -2957,6 +2958,7 @@ def relay_tams_serve(since: int = 0, sub: str = "", limit: int = 200):
 
 class FedConfigIn(BaseModel):
     relay_url: str = ""
+    api_key: str = ""
     auto_sync_minutes: int = 30
 
 
@@ -2968,6 +2970,7 @@ def federation_config_get():
 @app.put("/federation/config")
 def federation_config_put(payload: FedConfigIn):
     _fed_config["relay_url"] = payload.relay_url.strip()
+    _fed_config["api_key"] = payload.api_key.strip()
     _fed_config["auto_sync_minutes"] = max(1, int(payload.auto_sync_minutes))
     return {"ok": True, "config": dict(_fed_config)}
 
@@ -2975,9 +2978,22 @@ def federation_config_put(payload: FedConfigIn):
 def _sync_from_relay(relay_url: str, since: int = 0) -> tuple[int, str]:
     """Pull TAMs from relay. Returns (count_stored, error_msg)."""
     try:
+        hdrs = {}
+        if _fed_config.get("api_key"):
+            hdrs["X-RCP-Key"] = _fed_config["api_key"]
+
+        # Refresh tier info opportunistically on each sync
+        try:
+            me = _requests.get(relay_url.rstrip("/") + "/relay/me", headers=hdrs, timeout=5)
+            if me.status_code == 200:
+                _fed_status["tier"] = me.json().get("tier", "")
+        except Exception:
+            pass
+
         resp = _requests.get(
             relay_url.rstrip("/") + "/relay/tams",
             params={"since": since, "limit": 500},
+            headers=hdrs,
             timeout=10,
         )
         resp.raise_for_status()
@@ -3031,12 +3047,11 @@ def federation_push(tam_id: str):
     if blob is None:
         return JSONResponse({"ok": False, "error": "tam_not_found"}, status_code=404)
     try:
-        resp = _requests.post(
-            relay_url.rstrip("/") + "/relay/tams",
-            data=blob,
-            headers={"Content-Type": "application/cbor"},
-            timeout=10,
-        )
+        hdrs = {"Content-Type": "application/cbor"}
+        if _fed_config.get("api_key"):
+            hdrs["X-RCP-Key"] = _fed_config["api_key"]
+        resp = _requests.post(relay_url.rstrip("/") + "/relay/tams",
+                              data=blob, headers=hdrs, timeout=10)
         resp.raise_for_status()
     except Exception as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
@@ -3053,6 +3068,7 @@ def federation_status():
         "last_sync_ts": _fed_status.get("last_sync_ts", 0),
         "last_error": _fed_status.get("last_error", ""),
         "healthy": _fed_status.get("ok", True),
+        "tier": _fed_status.get("tier", ""),
         "now": nowi,
     }
 
@@ -3069,6 +3085,58 @@ async def _federation_sync_loop():
             _fed_status["last_sync_ts"] = nowi
             _fed_status["last_error"] = err
             _fed_status["ok"] = not bool(err)
+
+
+def _push_sightings(relay_url: str, api_key: str) -> None:
+    """Batch-push recently-seen nodes to the relay sightings endpoint."""
+    since = int(time.time()) - 310
+    try:
+        rows = keyring_store.db.execute(
+            """SELECT node_id, transport, hop_count, last_seen_ts
+               FROM rcp_transport_last
+               WHERE last_seen_ts >= ? AND status = 'up'""",
+            (since,),
+        ).fetchall()
+    except Exception:
+        return
+
+    if not rows:
+        return
+
+    sightings = [
+        {
+            "node_id":      r[0].hex() if isinstance(r[0], (bytes, bytearray)) else r[0],
+            "fabric":       r[1] or "unknown",
+            "last_seen_ts": r[3],
+            "hop_count":    r[2],
+        }
+        for r in rows
+        if r[0] and r[3]
+    ]
+
+    if not sightings:
+        return
+
+    hdrs = {"Content-Type": "application/json", "X-RCP-Key": api_key}
+    try:
+        _requests.post(
+            relay_url.rstrip("/") + "/relay/sightings",
+            json=sightings,
+            headers=hdrs,
+            timeout=10,
+        )
+    except Exception:
+        pass
+
+
+async def _sighting_push_loop():
+    """Every 5 minutes push recently-active node sightings to the relay."""
+    while True:
+        await asyncio.sleep(300)
+        relay_url = _fed_config.get("relay_url", "")
+        api_key   = _fed_config.get("api_key", "")
+        if relay_url and api_key:
+            await asyncio.to_thread(_push_sightings, relay_url, api_key)
 
 
 # ---------------------------------------------------------------------------
