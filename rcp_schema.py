@@ -136,6 +136,14 @@ def ensure_rcp_schema(db: sqlite3.Connection) -> None:
     db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_obs_node_time ON rcp_observation(node_id, observed_ts DESC);")
     db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_transport_status ON rcp_transport_last(transport, status);")
 
+    db.execute("""
+    CREATE TABLE IF NOT EXISTS fed_config (
+        key        TEXT PRIMARY KEY,
+        value      TEXT NOT NULL DEFAULT '',
+        updated_ts INTEGER NOT NULL DEFAULT 0
+    );
+    """)
+
     db.commit()
 
 

@@ -14,6 +14,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi import Body
 
 import base64
+import hashlib
+import hmac as _hmac
+import json
 import requests as _requests
 
 from replay_guard import ReplayGuard
@@ -53,6 +56,61 @@ async def _startup():
     asyncio.create_task(_federation_sync_loop())
     asyncio.create_task(_sighting_push_loop())
 
+
+# ── Hosted instance session middleware ────────────────────────────────────────
+# Only active when HOSTED_SLUG env var is set (cloud-provisioned instances).
+# Self-hosted Pi instances have HOSTED_SLUG="" so this is a no-op for them.
+
+_PUBLIC_PATHS = {"/auth/portal", "/health", "/status"}
+
+@app.middleware("http")
+async def hosted_session_guard(request: Request, call_next):
+    if not HOSTED_SLUG:
+        return await call_next(request)
+    if request.url.path in _PUBLIC_PATHS:
+        return await call_next(request)
+    if request.headers.get("upgrade", "").lower() == "websocket":
+        email = _verify_session_cookie(request.cookies.get("rcp_session", ""))
+        if not email:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return await call_next(request)
+    email = _verify_session_cookie(request.cookies.get("rcp_session", ""))
+    if email:
+        return await call_next(request)
+    login_url = f"{PORTAL_URL}/portal/access/{HOSTED_SLUG}"
+    return HTMLResponse(f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>rcpCodex — Sign In</title>
+<style>*{{box-sizing:border-box;margin:0;padding:0}}body{{background:#0a0a0a;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}}.card{{background:#111;border:1px solid #1f2937;border-radius:12px;padding:48px;text-align:center;max-width:380px;width:90%}}h1{{font-size:1.25rem;font-weight:600;margin-bottom:8px}}p{{font-size:.875rem;color:#6b7280;margin-bottom:32px}}a{{display:inline-block;background:#059669;color:#fff;font-weight:500;padding:12px 32px;border-radius:8px;text-decoration:none;font-size:.9rem}}a:hover{{background:#10b981}}.slug{{font-size:.75rem;color:#4b5563;margin-top:24px}}</style>
+</head>
+<body><div class="card">
+<div style="font-size:2rem;margin-bottom:16px">⬡</div>
+<h1>rcpCodex</h1>
+<p>Sign in via the RemappedProtocol Portal to access this hosted instance.</p>
+<a href="{login_url}">Sign in with Portal →</a>
+<div class="slug">Instance: {HOSTED_SLUG}</div>
+</div></body></html>""", status_code=200)
+
+
+@app.get("/auth/portal")
+def auth_portal(token: str, response: Response):
+    """Portal SSO callback — validates a portal-issued token and sets a session cookie."""
+    try:
+        r = _requests.get(f"{PORTAL_URL}/portal/verify-token", params={"t": token}, timeout=5)
+        if r.status_code != 200:
+            return HTMLResponse("Access denied. <a href='/'>Try again</a>", status_code=403)
+        data = r.json()
+        if not data.get("ok") or data.get("slug") != HOSTED_SLUG:
+            return HTMLResponse("Access denied. <a href='/'>Try again</a>", status_code=403)
+    except Exception:
+        return HTMLResponse("Portal unreachable. <a href='/'>Try again</a>", status_code=503)
+    resp = Response(status_code=303)
+    resp.headers["Location"] = "/"
+    resp.set_cookie("rcp_session", _make_session_cookie(data["email"]),
+                    httponly=True, max_age=28800, samesite="lax", secure=bool(HOSTED_SLUG))
+    return resp
+
 # DB files (we are using ONE database file)
 DB_PATH = os.environ.get("RCP_DB_PATH", "rcp.db")
 
@@ -79,13 +137,56 @@ tam_store = TAMStoreSQLite(DB_PATH)
 # Operator identity (created/loaded at startup)
 operator_identity.load_or_create(keyring_store)
 
-# Federation config (persisted in memory; survives restarts via env or PUT)
+# Hosted instance identity (set when running as a cloud-provisioned instance)
+HOSTED_SLUG            = os.environ.get("HOSTED_SLUG", "")
+PORTAL_URL             = os.environ.get("PORTAL_URL", "https://portal.remappedprotocol.org")
+_PORTAL_SESSION_SECRET = os.environ.get("RCP_RELAY_KEY", "")  # reuse relay key for session HMAC
+
+
+def _load_fed_config_from_db() -> dict:
+    try:
+        rows = keyring_store.db.execute("SELECT key, value FROM fed_config").fetchall()
+        return {r[0]: r[1] for r in rows}
+    except Exception:
+        return {}
+
+
+_db_fed = _load_fed_config_from_db()
+
+# DB-first, env var fallback — changes via PUT /federation/config persist across restarts
 _fed_config: dict = {
-    "relay_url": os.environ.get("RCP_RELAY_URL", ""),
-    "api_key": os.environ.get("RCP_RELAY_KEY", ""),
-    "auto_sync_minutes": int(os.environ.get("RCP_RELAY_SYNC_MIN", "30")),
+    "relay_url":         _db_fed.get("relay_url")         or os.environ.get("RCP_RELAY_URL", ""),
+    "api_key":           _db_fed.get("api_key")           or os.environ.get("RCP_RELAY_KEY", ""),
+    "auto_sync_minutes": int(_db_fed.get("auto_sync_minutes") or os.environ.get("RCP_RELAY_SYNC_MIN", "30")),
 }
 _fed_status: dict = {"last_sync_ts": 0, "last_error": "", "ok": True, "tier": ""}
+
+
+# ── Hosted session helpers ────────────────────────────────────────────────────
+
+def _make_session_cookie(email: str) -> str:
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"email": email, "exp": int(time.time()) + 28800}).encode()
+    ).rstrip(b"=").decode()
+    sig = _hmac.new(_PORTAL_SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _verify_session_cookie(cookie_val: str) -> str | None:
+    if not _PORTAL_SESSION_SECRET or not cookie_val:
+        return None
+    try:
+        b64, sig = cookie_val.split(".", 1)
+        expected = _hmac.new(_PORTAL_SESSION_SECRET.encode(), b64.encode(), hashlib.sha256).hexdigest()
+        if not _hmac.compare_digest(expected, sig):
+            return None
+        padded = b64 + "=" * (-len(b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded))
+        if payload["exp"] < time.time():
+            return None
+        return payload["email"]
+    except Exception:
+        return None
 
 # Replay protection (in-memory)
 replay = ReplayGuard(max_ids=20000)
@@ -2969,9 +3070,22 @@ def federation_config_get():
 
 @app.put("/federation/config")
 def federation_config_put(payload: FedConfigIn):
-    _fed_config["relay_url"] = payload.relay_url.strip()
-    _fed_config["api_key"] = payload.api_key.strip()
+    _fed_config["relay_url"]         = payload.relay_url.strip()
+    _fed_config["api_key"]           = payload.api_key.strip()
     _fed_config["auto_sync_minutes"] = max(1, int(payload.auto_sync_minutes))
+    now = int(time.time())
+    with DB_WRITE_LOCK:
+        for key, val in [
+            ("relay_url",         _fed_config["relay_url"]),
+            ("api_key",           _fed_config["api_key"]),
+            ("auto_sync_minutes", str(_fed_config["auto_sync_minutes"])),
+        ]:
+            keyring_store.db.execute(
+                "INSERT INTO fed_config(key,value,updated_ts) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ts=excluded.updated_ts",
+                (key, val, now),
+            )
+        keyring_store.db.commit()
     return {"ok": True, "config": dict(_fed_config)}
 
 
