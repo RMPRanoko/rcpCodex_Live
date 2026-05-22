@@ -33,6 +33,7 @@ logging.basicConfig(level=logging.INFO, format="[MC] %(message)s")
 log = logging.getLogger("mc_agent")
 
 RCP_API         = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
+RCP_AGENT_KEY   = os.environ.get("RCP_AGENT_KEY", "")
 ROOM_ID         = os.environ.get("RCP_MC_ROOM_ID", "ops")
 CHANNEL         = int(os.environ.get("RCP_MC_CHAN", "0"))
 PORT            = os.environ.get("RCP_MC_PORT", "").strip()
@@ -51,24 +52,52 @@ def rcp_id_from_mc(node_id_hex: str) -> str:
     return hashlib.sha256(src.encode()).digest().hex()
 
 
-def pick_port() -> str | None:
-    try:
-        r = requests.get(f"{RCP_API}/admin/radio_ports", timeout=3)
-        if r.status_code == 200:
-            assigned = r.json().get("ports", {}).get("meshcore", "").strip()
-            if assigned:
-                return assigned
-    except Exception:
-        pass
-    if PORT:
-        return PORT
+def _auth_headers() -> dict:
+    return {"Authorization": f"Bearer {RCP_AGENT_KEY}"} if RCP_AGENT_KEY else {}
+
+
+def _port_valid_for_os(port: str) -> bool:
+    import sys
+    if sys.platform == "win32":
+        return not port.startswith("/dev/")
+    return not port.upper().startswith("COM")
+
+
+def _autodetect_port() -> str | None:
+    import sys
+    if sys.platform == "win32":
+        try:
+            import serial.tools.list_ports
+            ports = [p.device for p in serial.tools.list_ports.comports()]
+            if ports:
+                log.info("auto-detected Windows port: %s", ports[0])
+                return ports[0]
+        except Exception:
+            pass
+        return None
     candidates = sorted(glob.glob("/dev/ttyUSB*")) + sorted(glob.glob("/dev/ttyACM*"))
     return candidates[0] if candidates else None
 
 
+def pick_port() -> str | None:
+    try:
+        r = requests.get(f"{RCP_API}/admin/radio_ports", headers=_auth_headers(), timeout=3)
+        if r.status_code == 200:
+            assigned = r.json().get("ports", {}).get("meshcore", "").strip()
+            if assigned:
+                if _port_valid_for_os(assigned):
+                    return assigned
+                log.info("skipping API port %r (wrong OS format)", assigned)
+    except Exception:
+        pass
+    if PORT and _port_valid_for_os(PORT):
+        return PORT
+    return _autodetect_port()
+
+
 def http_post(path: str, payload: dict) -> bool:
     try:
-        r = requests.post(f"{RCP_API}{path}", json=payload, timeout=HTTP_TIMEOUT)
+        r = requests.post(f"{RCP_API}{path}", json=payload, headers=_auth_headers(), timeout=HTTP_TIMEOUT)
         if r.status_code != 200:
             log.warning("POST %s -> %d %s", path, r.status_code, r.text[:120])
             return False
@@ -80,7 +109,7 @@ def http_post(path: str, payload: dict) -> bool:
 
 def http_get(path: str) -> dict | None:
     try:
-        r = requests.get(f"{RCP_API}{path}", timeout=HTTP_TIMEOUT)
+        r = requests.get(f"{RCP_API}{path}", headers=_auth_headers(), timeout=HTTP_TIMEOUT)
         if r.status_code != 200:
             return None
         return r.json()

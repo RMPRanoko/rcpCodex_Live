@@ -69,6 +69,9 @@ async def hosted_session_guard(request: Request, call_next):
         return await call_next(request)
     if request.url.path in _PUBLIC_PATHS:
         return await call_next(request)
+    if AGENT_KEY and request.url.path.startswith("/admin/"):
+        if request.headers.get("authorization") == f"Bearer {AGENT_KEY}":
+            return await call_next(request)
     if request.headers.get("upgrade", "").lower() == "websocket":
         email = _verify_session_cookie(request.cookies.get("rcp_session", ""))
         if not email:
@@ -141,6 +144,7 @@ operator_identity.load_or_create(keyring_store)
 HOSTED_SLUG            = os.environ.get("HOSTED_SLUG", "")
 PORTAL_URL             = os.environ.get("PORTAL_URL", "https://portal.remappedprotocol.org")
 _PORTAL_SESSION_SECRET = os.environ.get("RCP_RELAY_KEY", "")  # reuse relay key for session HMAC
+AGENT_KEY              = os.environ.get("RCP_AGENT_KEY", "")
 
 
 def _load_fed_config_from_db() -> dict:

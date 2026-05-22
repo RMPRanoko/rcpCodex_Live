@@ -9,9 +9,13 @@ import requests
 from pubsub import pub
 from meshtastic.serial_interface import SerialInterface
 
-RCP_API = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
-ROOM_ID = os.environ.get("RCP_ROOM_ID", "ops")
-CHANNEL = int(os.environ.get("RCP_MESH_CHAN", "0"))
+RCP_API       = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
+RCP_AGENT_KEY = os.environ.get("RCP_AGENT_KEY", "")
+ROOM_ID       = os.environ.get("RCP_ROOM_ID", "ops")
+CHANNEL       = int(os.environ.get("RCP_MESH_CHAN", "0"))
+
+def _auth_headers() -> dict:
+    return {"Authorization": f"Bearer {RCP_AGENT_KEY}"} if RCP_AGENT_KEY else {}
 
 # If you know the port, set RCP_MESH_PORT=/dev/ttyACM0 (recommended)
 PORT = os.environ.get("RCP_MESH_PORT", "").strip()
@@ -36,25 +40,50 @@ def post_transport(sub_hex: str, status: str, meta: dict):
         "meta": meta,
     }
     try:
-        r = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
+        r = requests.post(url, json=payload, headers=_auth_headers(), timeout=HTTP_TIMEOUT)
         if r.status_code != 200:
             print("[MESH] transport post failed:", r.status_code, r.text[:200], flush=True)
     except Exception as e:
         print("[MESH] transport post exception:", repr(e), flush=True)
 
+def _port_valid_for_os(port: str) -> bool:
+    """Return False if the port path is for a different OS (e.g. Linux path on Windows)."""
+    import sys
+    if sys.platform == "win32":
+        return not port.startswith("/dev/")
+    return not port.upper().startswith("COM")
+
+
+def _autodetect_port() -> str | None:
+    import sys
+    if sys.platform == "win32":
+        try:
+            import serial.tools.list_ports
+            ports = [p.device for p in serial.tools.list_ports.comports()]
+            if ports:
+                print(f"[MESH] Auto-detected Windows port: {ports[0]}", flush=True)
+                return ports[0]
+        except Exception:
+            pass
+        return None
+    candidates = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/ttyUSB*"))
+    return candidates[0] if candidates else None
+
+
 def pick_port() -> str | None:
     try:
-        r = requests.get(f"{RCP_API}/admin/radio_ports", timeout=3)
+        r = requests.get(f"{RCP_API}/admin/radio_ports", headers=_auth_headers(), timeout=3)
         if r.status_code == 200:
             assigned = r.json().get("ports", {}).get("meshtastic", "").strip()
             if assigned:
-                return assigned
+                if _port_valid_for_os(assigned):
+                    return assigned
+                print(f"[MESH] Skipping API port {assigned!r} (wrong OS format)", flush=True)
     except Exception:
         pass
-    if PORT:
+    if PORT and _port_valid_for_os(PORT):
         return PORT
-    candidates = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/ttyUSB*"))
-    return candidates[0] if candidates else None
+    return _autodetect_port()
 
 def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta: dict | None = None, room_id: str | None = None):
     payload = {
@@ -67,7 +96,7 @@ def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta:
     }
     url = f"{RCP_API}/admin/ingest_message"
     try:
-        r = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
+        r = requests.post(url, json=payload, headers=_auth_headers(), timeout=HTTP_TIMEOUT)
         if r.status_code != 200:
             print("[MESH] ingest failed:", r.status_code, r.text[:200], flush=True)
     except Exception as e:
@@ -159,7 +188,7 @@ def post_nodes_directory(iface):
         url = f"{RCP_API}/admin/meshtastic/nodes_upsert"
 
         print(f"[MESH] directory push: nodes={len(out)}", flush=True)
-        r = requests.post(url, json=payload, timeout=HTTP_TIMEOUT)
+        r = requests.post(url, json=payload, headers=_auth_headers(), timeout=HTTP_TIMEOUT)
         if r.status_code != 200:
             print("[MESH] directory push failed:", r.status_code, r.text[:200], flush=True)
             return
@@ -369,6 +398,7 @@ def main():
                             "label": "Meshtastic Gateway",
                             "meta": {"chan": CHANNEL},
                         },
+                        headers=_auth_headers(),
                         timeout=HTTP_TIMEOUT,
                     )
                     print(f"[MESH] gateway registered: mt:{local_num}", flush=True)
@@ -418,6 +448,7 @@ def main():
                         requests.post(
                             f"{RCP_API}/admin/agent/heartbeat",
                             json={"fabric": "meshtastic"},
+                            headers=_auth_headers(),
                             timeout=HTTP_TIMEOUT,
                         )
                     except Exception:
@@ -428,6 +459,7 @@ def main():
                     res = requests.get(
                         f"{RCP_API}/admin/tx/next",
                         params={"fabric": "meshtastic"},
+                        headers=_auth_headers(),
                         timeout=HTTP_TIMEOUT
                     ).json()
 
@@ -468,6 +500,7 @@ def main():
                         requests.post(
                             f"{RCP_API}/admin/tx/{jid}/ack",
                             json={"ok": True},
+                            headers=_auth_headers(),
                             timeout=HTTP_TIMEOUT
                         )
                     else:
