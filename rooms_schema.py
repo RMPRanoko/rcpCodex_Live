@@ -89,6 +89,25 @@ def ensure_meshtastic_schema(db):
     ON rcp_mesh_node(updated_ts DESC);
     """)
 
+
+def ensure_radio_config_schema(db: sqlite3.Connection) -> None:
+    db.execute("""
+    CREATE TABLE IF NOT EXISTS radio_config (
+        fabric      TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        updated_ts  INTEGER NOT NULL DEFAULT 0
+    );
+    """)
+    db.execute("""
+    CREATE TABLE IF NOT EXISTS radio_config_pending (
+        fabric      TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        queued_ts   INTEGER NOT NULL DEFAULT 0
+    );
+    """)
+    db.commit()
+
+
 def upsert_mesh_node(
     db,
     *,

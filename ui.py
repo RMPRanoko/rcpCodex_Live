@@ -68,6 +68,28 @@ UI_HTML = r"""<!doctype html>
 }
 .main-tab:hover { color: #1a1a2e; }
 .main-tab.active { color: #1a1a2e; border-bottom-color: #1a1a2e; }
+.radio-sub-tab {
+  border: 1px solid #ddd; background: white; border-radius: 8px;
+  padding: 5px 12px; cursor: pointer; font-size: 12px; color: #555; white-space: nowrap;
+}
+.radio-sub-tab:hover { background: #f5f5f5; }
+.radio-sub-tab.active { background: #1a1a2e; color: white; border-color: #1a1a2e; }
+.rc-section { margin-bottom: 18px; }
+.rc-section-title { font-size: 12px; font-weight: 600; color: #444; text-transform: uppercase;
+  letter-spacing: .04em; margin-bottom: 10px; padding-bottom: 5px; border-bottom: 1px solid #eee; }
+.rc-row { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; flex-wrap: wrap; }
+.rc-row > label:first-child { width: 148px; flex-shrink: 0; font-size: 12px; font-weight: 500; color: #333; }
+.rc-row .rc-hint { font-size: 11px; color: #888; flex: 1; min-width: 0; }
+.rc-select, .rc-input { padding: 5px 8px; border: 1px solid #ccc; border-radius: 8px; font-size: 12px; background: white; }
+.rc-input-sm { width: 70px; }
+.toggle { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
+.toggle input { opacity: 0; width: 0; height: 0; }
+.toggle .slider { position: absolute; cursor: pointer; inset: 0; background: #ccc;
+  border-radius: 20px; transition: .2s; }
+.toggle .slider:before { position: absolute; content: ""; height: 14px; width: 14px;
+  left: 3px; bottom: 3px; background: white; border-radius: 50%; transition: .2s; }
+.toggle input:checked + .slider { background: #2563eb; }
+.toggle input:checked + .slider:before { transform: translateX(18px); }
   </style>
   <link
   rel="stylesheet"
@@ -90,6 +112,7 @@ UI_HTML = r"""<!doctype html>
     <button class="main-tab" data-tab="mesh">Mesh</button>
     <button class="main-tab" data-tab="rooms">Rooms</button>
     <button class="main-tab" data-tab="flash">⚡ Flash</button>
+    <button class="main-tab" data-tab="radio">⚙ Radio</button>
   </nav>
 
 <!-- ── DASHBOARD ─────────────────────────────────── -->
@@ -372,6 +395,39 @@ UI_HTML = r"""<!doctype html>
       <div id="rp_port_list" style="margin-top:8px; font-size:12px; color:#555;"></div>
     </div>
 
+    <!-- Hosted instance notice (shown via JS when data-hosted="1") -->
+    <div id="flash_hosted_notice" style="display:none; background:#1a1f2e; border:1px solid #4c1d95; border-radius:12px; padding:20px 24px; margin-bottom:4px;">
+      <div style="font-size:22px; margin-bottom:8px;">🚧</div>
+      <h3 style="margin:0 0 6px 0; font-size:15px; color:#c4b5fd;">Local Flashing — Coming Soon</h3>
+      <p style="margin:0 0 12px 0; font-size:13px; color:#94a3b8; line-height:1.5;">
+        Direct firmware flashing requires USB access to your radio hardware.
+        Because your rcpCodex instance runs in the cloud, it can't reach your local USB ports —
+        this feature will be available in a future release via the rcpAgent bridge.
+      </p>
+      <p style="margin:0 0 12px 0; font-size:12px; color:#64748b;">In the meantime, use one of these web-based flashers from your local machine:</p>
+      <div style="display:flex; flex-wrap:wrap; gap:10px;">
+        <a href="https://flasher.meshtastic.org" target="_blank"
+           style="display:inline-flex; align-items:center; gap:6px; padding:8px 14px;
+                  background:#1e3a5f; border:1px solid #2563eb; border-radius:8px;
+                  color:#93c5fd; text-decoration:none; font-size:12px; font-weight:500;">
+          📡 Meshtastic Web Flasher ↗
+        </a>
+        <a href="https://github.com/ripplebiz/MeshCore/releases" target="_blank"
+           style="display:inline-flex; align-items:center; gap:6px; padding:8px 14px;
+                  background:#1a2e1a; border:1px solid #16a34a; border-radius:8px;
+                  color:#86efac; text-decoration:none; font-size:12px; font-weight:500;">
+          🧩 Meshcore Releases ↗
+        </a>
+      </div>
+      <p style="margin:14px 0 0 0; font-size:11px; color:#475569;">
+        Both tools run entirely in your browser (Chrome / Edge) using WebSerial — no install needed.
+        Plug your radio in, open the link, follow the on-screen steps.
+      </p>
+    </div>
+
+    <!-- Local-only section (hidden for hosted instances) -->
+    <div id="flash_local_only">
+
     <!-- DFU / bootloader guidance -->
     <div style="background:#e8f4fd; border:1px solid #90caf9; border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:12px;">
       <b>Before flashing:</b> most ESP32 radios need to be put in bootloader mode first.
@@ -452,10 +508,209 @@ UI_HTML = r"""<!doctype html>
       </div>
     </div>
   </div>
+    </div><!-- /flash_local_only -->
+  </div>
 </div><!-- /panel-flash -->
+
+<!-- ── RADIO SETTINGS ────────────────────────────────── -->
+<div class="main-panel" id="panel-radio" style="display:none; margin-top:12px;">
+  <div class="card">
+    <div style="display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+      <div>
+        <h2 style="margin:0 0 3px 0;">⚙ Radio Settings — Meshtastic</h2>
+        <div class="muted" style="font-size:11px;" id="rc_status_line">Connect the Meshtastic agent to load settings.</div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn" id="rc_refresh_btn" style="font-size:12px;">🔄 Refresh</button>
+        <button class="btn" id="rc_save_btn" style="font-size:12px; background:#1a1a2e; color:white; border-color:#1a1a2e;">💾 Save Changes</button>
+      </div>
+    </div>
+
+    <!-- Sub-tabs -->
+    <div style="display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap;">
+      <button class="radio-sub-tab active" data-rtab="lora">📡 LoRa</button>
+      <button class="radio-sub-tab" data-rtab="device">🖥 Device</button>
+      <button class="radio-sub-tab" data-rtab="channels">📻 Channels</button>
+    </div>
+
+    <!-- LoRa sub-panel -->
+    <div id="rc-sub-lora">
+      <div class="rc-section">
+        <div class="rc-section-title">Mesh Settings</div>
+
+        <div class="rc-row">
+          <label>Region</label>
+          <select id="rc_region" class="rc-select">
+            <option value="UNSET">Unset</option>
+            <option value="US">US</option>
+            <option value="EU_433">EU 433 MHz</option>
+            <option value="EU_868">EU 868 MHz</option>
+            <option value="CN">China</option>
+            <option value="JP">Japan</option>
+            <option value="ANZ">Australia / NZ</option>
+            <option value="ANZ_433">Australia / NZ 433</option>
+            <option value="KR">Korea</option>
+            <option value="TW">Taiwan</option>
+            <option value="RU">Russia</option>
+            <option value="IN">India</option>
+            <option value="NZ_865">NZ 865</option>
+            <option value="TH">Thailand</option>
+            <option value="UA_433">Ukraine 433</option>
+            <option value="UA_868">Ukraine 868</option>
+            <option value="MY_433">Malaysia 433</option>
+            <option value="MY_919">Malaysia 919</option>
+            <option value="SG_923">Singapore 923</option>
+            <option value="LORA_24">2.4 GHz</option>
+          </select>
+          <span class="rc-hint">Regional frequency band and power limits</span>
+        </div>
+
+        <div class="rc-row">
+          <label>Hop Limit</label>
+          <select id="rc_max_hops" class="rc-select">
+            <option value="1">1</option><option value="2">2</option>
+            <option value="3">3 (default)</option><option value="4">4</option>
+            <option value="5">5</option><option value="6">6</option>
+            <option value="7">7 (max)</option>
+          </select>
+          <span class="rc-hint">Maximum number of rebroadcast hops</span>
+        </div>
+
+        <div class="rc-row">
+          <label>Use Modem Preset</label>
+          <label class="toggle"><input type="checkbox" id="rc_use_preset"><span class="slider"></span></label>
+          <span class="rc-hint">Use a pre-defined modem configuration</span>
+        </div>
+
+        <div class="rc-row" id="rc_preset_row">
+          <label>Modem Preset</label>
+          <select id="rc_modem_preset" class="rc-select">
+            <option value="SHORT_TURBO">Short Turbo (fastest, <2km)</option>
+            <option value="SHORT_FAST">Short Fast</option>
+            <option value="SHORT_SLOW">Short Slow</option>
+            <option value="MEDIUM_FAST">Medium Fast</option>
+            <option value="MEDIUM_SLOW">Medium Slow</option>
+            <option value="LONG_FAST">Long Fast (default)</option>
+            <option value="LONG_MODERATE">Long Moderate</option>
+            <option value="LONG_SLOW">Long Slow</option>
+            <option value="VERY_LONG_SLOW">Very Long Slow (max range)</option>
+          </select>
+          <span class="rc-hint">Pre-defined bandwidth / spread-factor / coding-rate</span>
+        </div>
+
+        <div class="rc-row" id="rc_manual_row" style="display:none;">
+          <label>TX Power (dBm)</label>
+          <input type="number" id="rc_tx_power" class="rc-select rc-input-sm" min="0" max="30" placeholder="0">
+          <span class="rc-hint">0 = use regional max</span>
+        </div>
+      </div>
+
+      <div class="rc-section">
+        <div class="rc-section-title">MQTT &amp; Transmit</div>
+
+        <div class="rc-row">
+          <label>TX Enabled</label>
+          <label class="toggle"><input type="checkbox" id="rc_transmit_enabled" checked><span class="slider"></span></label>
+          <span class="rc-hint">Allow LoRa transmissions from this node</span>
+        </div>
+
+        <div class="rc-row">
+          <label>Ignore MQTT</label>
+          <label class="toggle"><input type="checkbox" id="rc_ignore_mqtt"><span class="slider"></span></label>
+          <span class="rc-hint">Don't forward MQTT messages over the mesh</span>
+        </div>
+
+        <div class="rc-row">
+          <label>OK to MQTT</label>
+          <label class="toggle"><input type="checkbox" id="rc_ok_to_mqtt"><span class="slider"></span></label>
+          <span class="rc-hint">Allow uploading packets to public MQTT gateway</span>
+        </div>
+      </div>
+    </div><!-- /rc-sub-lora -->
+
+    <!-- Device sub-panel -->
+    <div id="rc-sub-device" style="display:none;">
+      <div class="rc-section">
+        <div class="rc-section-title">Node Identity</div>
+
+        <div class="rc-row">
+          <label>Long Name</label>
+          <input type="text" id="rc_long_name" class="rc-select" maxlength="39" placeholder="My Node Name" style="flex:1; min-width:140px;">
+          <span class="rc-hint">Full name — use call sign if licensed</span>
+        </div>
+
+        <div class="rc-row">
+          <label>Short Name</label>
+          <input type="text" id="rc_short_name" class="rc-select rc-input-sm" maxlength="4" placeholder="NODE">
+          <span class="rc-hint">4-character abbreviation shown on map</span>
+        </div>
+
+        <div class="rc-row">
+          <label>Ham Licensed</label>
+          <label class="toggle"><input type="checkbox" id="rc_is_licensed"><span class="slider"></span></label>
+          <span class="rc-hint">Enables higher TX power where permitted</span>
+        </div>
+      </div>
+
+      <div class="rc-section">
+        <div class="rc-section-title">Node Role</div>
+
+        <div class="rc-row">
+          <label>Role</label>
+          <select id="rc_role" class="rc-select">
+            <option value="CLIENT">Client (default)</option>
+            <option value="CLIENT_MUTE">Client Mute (no rebroadcast)</option>
+            <option value="CLIENT_HIDDEN">Client Hidden</option>
+            <option value="ROUTER">Router</option>
+            <option value="ROUTER_LATE">Router Late</option>
+            <option value="REPEATER">Repeater</option>
+            <option value="TRACKER">Tracker</option>
+            <option value="SENSOR">Sensor</option>
+            <option value="TAK">TAK</option>
+            <option value="TAK_TRACKER">TAK Tracker</option>
+          </select>
+          <span class="rc-hint">Determines rebroadcast behaviour</span>
+        </div>
+
+        <div class="rc-row">
+          <label>Rebroadcast</label>
+          <select id="rc_rebroadcast_mode" class="rc-select">
+            <option value="ALL">All (default)</option>
+            <option value="ALL_SKIP_DECODING">All — skip decoding</option>
+            <option value="LOCAL_ONLY">Local only</option>
+            <option value="KNOWN_ONLY">Known nodes only</option>
+            <option value="NONE">None</option>
+            <option value="CORE_PORTNUMS_ONLY">Core ports only</option>
+          </select>
+          <span class="rc-hint">Which messages this node forwards</span>
+        </div>
+      </div>
+    </div><!-- /rc-sub-device -->
+
+    <!-- Channels sub-panel -->
+    <div id="rc-sub-channels" style="display:none;">
+      <div class="muted" style="font-size:11px; margin-bottom:12px;">
+        PSK (encryption key) is display-only — use the Meshtastic app to change keys.
+        You can rename channels, change roles, and toggle MQTT uplink/downlink here.
+      </div>
+      <div id="rc_channels_list"></div>
+    </div><!-- /rc-sub-channels -->
+
+  </div><!-- /card -->
+</div><!-- /panel-radio -->
 
 <script>
 const API = location.origin;
+
+// Show hosted notice + hide local-only flash form when running as a hosted instance
+(function() {
+  const fp = document.getElementById('panel-flash');
+  if (fp && fp.dataset.hosted) {
+    document.getElementById('flash_hosted_notice').style.display = 'block';
+    document.getElementById('flash_local_only').style.display   = 'none';
+  }
+})();
+
 let SUBJECTS = [];
 let EDGES = [];
 let OBS_STATS = {}; // { idHex: {deg,last_ts} }
@@ -3147,6 +3402,9 @@ document.querySelectorAll(".main-tab").forEach(btn => {
       flashScanPorts();
       if (!FLASH_RELEASES.length) flashLoadReleases(FLASH_TARGET);
     }
+    if (tab === "radio") {
+      rcLoadConfig();
+    }
   });
 });
 
@@ -3641,6 +3899,252 @@ document.getElementById("fedSyncBtn")?.addEventListener("click", async () => {
 
 loadAll();
 startEvents();
+
+// ── Radio Settings ────────────────────────────────────────────────────────────
+
+// Meshtastic protobuf enum integer→string maps (in case serializer returns ints)
+const RC_REGION_MAP = {
+  0:'UNSET',1:'US',2:'EU_433',3:'EU_868',4:'CN',5:'JP',6:'ANZ',7:'ANZ_433',
+  8:'KR',9:'TW',10:'RU',11:'IN',12:'NZ_865',13:'TH',14:'UA_433',15:'UA_868',
+  16:'MY_433',17:'MY_919',18:'SG_923',19:'KZ_433',20:'KZ_863',21:'BR_902',
+  22:'PH_433',23:'PH_868',24:'PH_915',25:'NP_865',26:'LORA_24',
+};
+const RC_PRESET_MAP = {
+  0:'LONG_FAST',1:'LONG_SLOW',2:'VERY_LONG_SLOW',3:'MEDIUM_SLOW',
+  4:'MEDIUM_FAST',5:'SHORT_SLOW',6:'SHORT_FAST',7:'SHORT_TURBO',
+};
+const RC_ROLE_MAP = {
+  0:'CLIENT',1:'CLIENT_MUTE',2:'CLIENT_HIDDEN',3:'TRACKER',4:'SENSOR',
+  5:'TAK',6:'CLIENT_BASE',7:'TAK_TRACKER',8:'ROUTER',9:'ROUTER_LATE',
+  10:'REPEATER',11:'LOST_AND_FOUND',
+};
+const RC_REBROADCAST_MAP = {
+  0:'ALL',1:'ALL_SKIP_DECODING',2:'LOCAL_ONLY',3:'KNOWN_ONLY',
+  4:'NONE',5:'CORE_PORTNUMS_ONLY',
+};
+const RC_CHANNEL_ROLE_MAP = {0:'DISABLED',1:'PRIMARY',2:'SECONDARY'};
+
+function rcEnum(val, map) {
+  if (typeof val === 'string' && val) return val;
+  if (typeof val === 'number') return map[val] || null;
+  return null;
+}
+
+function rcSetDropdown(id, val, map, fallback) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const v = rcEnum(val, map) || fallback || '';
+  el.value = v;
+  // If value didn't match any option, log for debugging
+  if (el.value !== v) console.warn(`rcSetDropdown: "${v}" not found in #${id}`);
+}
+
+let _rcConfig = null;  // last loaded config from server
+
+function rcSetStatus(msg, color) {
+  const el = document.getElementById("rc_status_line");
+  if (el) { el.textContent = msg; el.style.color = color || "#666"; }
+}
+
+function rcPopulateForm(cfg) {
+  if (!cfg) { rcSetStatus("No config available — is the agent connected?", "#888"); return; }
+
+  const lora = cfg.lora || {};
+  const dev  = cfg.device || {};
+  const user = cfg.user || {};
+
+  // LoRa — use rcSetDropdown to handle both string names and integer values
+  rcSetDropdown("rc_region",       lora.region,       RC_REGION_MAP, "UNSET");
+  // proto field is hop_limit in newer versions, max_hops in some older ones
+  const _hops = lora.hop_limit ?? lora.max_hops ?? 3;
+  rcSetDropdown("rc_max_hops", _hops, {1:'1',2:'2',3:'3',4:'4',5:'5',6:'6',7:'7'}, "3");
+  const usePreset = document.getElementById("rc_use_preset");
+  if (usePreset) usePreset.checked = !!lora.use_preset;
+  rcSetDropdown("rc_modem_preset", lora.modem_preset, RC_PRESET_MAP, "LONG_FAST");
+  const txPow = document.getElementById("rc_tx_power");
+  if (txPow) txPow.value = lora.tx_power ?? 0;
+  const txEn = document.getElementById("rc_transmit_enabled");
+  // proto field is tx_enabled in older versions, transmit_enabled in newer ones
+  const txVal = lora.transmit_enabled ?? lora.tx_enabled ?? true;
+  if (txEn) txEn.checked = txVal !== false && txVal !== 0;
+  const ignoreMqtt = document.getElementById("rc_ignore_mqtt");
+  if (ignoreMqtt) ignoreMqtt.checked = !!(lora.ignore_mqtt);
+  const okMqtt = document.getElementById("rc_ok_to_mqtt");
+  if (okMqtt) okMqtt.checked = !!(lora.ok_to_mqtt);
+  rcTogglePresetRows(!!lora.use_preset);
+
+  // Device
+  rcSetDropdown("rc_role",             dev.role,             RC_ROLE_MAP,       "CLIENT");
+  rcSetDropdown("rc_rebroadcast_mode", dev.rebroadcast_mode, RC_REBROADCAST_MAP,"ALL");
+
+  // User
+  const ln = document.getElementById("rc_long_name");
+  if (ln) ln.value = user.long_name || "";
+  const sn = document.getElementById("rc_short_name");
+  if (sn) sn.value = user.short_name || "";
+  const lic = document.getElementById("rc_is_licensed");
+  if (lic) lic.checked = !!user.is_licensed;
+
+  // Channels
+  rcRenderChannels(cfg.channels || []);
+}
+
+function rcTogglePresetRows(usePreset) {
+  const pr = document.getElementById("rc_preset_row");
+  const mr = document.getElementById("rc_manual_row");
+  if (pr) pr.style.display = usePreset ? "" : "none";
+  if (mr) mr.style.display = usePreset ? "none" : "";
+}
+
+document.getElementById("rc_use_preset")?.addEventListener("change", e => {
+  rcTogglePresetRows(e.target.checked);
+});
+
+function rcRenderChannels(channels) {
+  const container = document.getElementById("rc_channels_list");
+  if (!container) return;
+  if (!channels || !channels.length) {
+    container.innerHTML = '<div class="muted" style="font-size:12px;">No channel data — connect radio and refresh.</div>';
+    return;
+  }
+  container.innerHTML = channels.map(ch => {
+    const idx      = ch.index ?? 0;
+    const role     = rcEnum(ch.role, RC_CHANNEL_ROLE_MAP) || "DISABLED";
+    const settings = ch.settings || {};
+    const name     = settings.name || "";
+    const psk      = settings.psk || "";
+    let pskLabel   = 'None (unencrypted)';
+    if (psk === 'AQ==') pskLabel = 'Default Meshtastic key';
+    else if (psk)       pskLabel = `Custom (${Math.round(atob(psk).length * 1)} bytes)`;
+    const isPrimary = role === "PRIMARY";
+    return `
+      <div class="rc-section" style="border:1px solid #eee; border-radius:10px; padding:12px; margin-bottom:10px;">
+        <div class="rc-section-title" style="border:none; padding:0; margin-bottom:10px;">
+          Channel ${idx}${isPrimary ? ' — Primary' : ''}
+        </div>
+        <div class="rc-row">
+          <label>Name</label>
+          <input type="text" id="rch${idx}_name" value="${esc(name)}" maxlength="11"
+                 placeholder="(none)" class="rc-select" style="width:140px;">
+          <span class="rc-hint">Up to 11 chars</span>
+        </div>
+        <div class="rc-row">
+          <label>Role</label>
+          <select id="rch${idx}_role" class="rc-select">
+            <option value="PRIMARY"   ${role==="PRIMARY"  ?"selected":""}>Primary</option>
+            <option value="SECONDARY" ${role==="SECONDARY"?"selected":""}>Secondary</option>
+            <option value="DISABLED"  ${role==="DISABLED" ?"selected":""}>Disabled</option>
+          </select>
+        </div>
+        <div class="rc-row">
+          <label>Encryption</label>
+          <span style="font-size:11px; color:${psk?"#059669":"#9ca3af"};">${esc(pskLabel)}</span>
+        </div>
+        <div class="rc-row">
+          <label>Uplink to MQTT</label>
+          <label class="toggle">
+            <input type="checkbox" id="rch${idx}_uplink" ${settings.uplink_enabled?"checked":""}>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="rc-row">
+          <label>Downlink from MQTT</label>
+          <label class="toggle">
+            <input type="checkbox" id="rch${idx}_downlink" ${settings.downlink_enabled?"checked":""}>
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+async function rcLoadConfig() {
+  rcSetStatus("Loading...", "#888");
+  try {
+    const data = await fetch(`${API}/admin/radio_config/meshtastic`).then(r => r.json());
+    if (!data.ok || !data.config) {
+      rcSetStatus("No config cached — agent not yet connected or radio not online.", "#888");
+      return;
+    }
+    _rcConfig = data.config;
+    rcPopulateForm(_rcConfig);
+    const ago = data.updated_ts ? Math.round((Date.now()/1000 - data.updated_ts)) : null;
+    rcSetStatus(ago !== null ? `Last updated ${ago}s ago` : "Loaded", "#2a8b45");
+  } catch(e) {
+    rcSetStatus("Error loading config: " + e, "#cc4444");
+  }
+}
+
+document.getElementById("rc_refresh_btn")?.addEventListener("click", rcLoadConfig);
+
+document.getElementById("rc_save_btn")?.addEventListener("click", async () => {
+  const channels = [];
+  // Collect all rendered channel rows
+  document.querySelectorAll("[id^='rch'][id$='_name']").forEach(el => {
+    const idx = parseInt(el.id.replace("rch","").replace("_name",""));
+    if (isNaN(idx)) return;
+    channels.push({
+      index: idx,
+      role: document.getElementById(`rch${idx}_role`)?.value || "DISABLED",
+      settings: {
+        name:              (document.getElementById(`rch${idx}_name`)?.value || "").trim(),
+        uplink_enabled:    !!(document.getElementById(`rch${idx}_uplink`)?.checked),
+        downlink_enabled:  !!(document.getElementById(`rch${idx}_downlink`)?.checked),
+      },
+    });
+  });
+
+  const payload = {
+    lora: {
+      region:           document.getElementById("rc_region")?.value        || "UNSET",
+      hop_limit:        parseInt(document.getElementById("rc_max_hops")?.value) || 3,
+      use_preset:       !!(document.getElementById("rc_use_preset")?.checked),
+      modem_preset:     document.getElementById("rc_modem_preset")?.value  || "LONG_FAST",
+      tx_power:         parseInt(document.getElementById("rc_tx_power")?.value) || 0,
+      tx_enabled:       !!(document.getElementById("rc_transmit_enabled")?.checked),
+      ignore_mqtt:      !!(document.getElementById("rc_ignore_mqtt")?.checked),
+      ok_to_mqtt:       !!(document.getElementById("rc_ok_to_mqtt")?.checked),
+    },
+    device: {
+      role:              document.getElementById("rc_role")?.value            || "CLIENT",
+      rebroadcast_mode:  document.getElementById("rc_rebroadcast_mode")?.value || "ALL",
+    },
+    user: {
+      long_name:   (document.getElementById("rc_long_name")?.value  || "").trim(),
+      short_name:  (document.getElementById("rc_short_name")?.value || "").trim().toUpperCase().slice(0,4),
+      is_licensed: !!(document.getElementById("rc_is_licensed")?.checked),
+    },
+    channels,
+  };
+
+  rcSetStatus("Queuing config update...", "#888");
+  try {
+    const r = await fetch(`${API}/admin/radio_config/meshtastic/pending`, {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(payload),
+    }).then(r => r.json());
+    if (r.ok) {
+      rcSetStatus("✅ Queued — agent will apply within 10 seconds. Radio may reconnect.", "#2a8b45");
+    } else {
+      rcSetStatus("Error queuing: " + JSON.stringify(r), "#cc4444");
+    }
+  } catch(e) {
+    rcSetStatus("Error: " + e, "#cc4444");
+  }
+});
+
+// Radio sub-tab switching
+document.querySelectorAll(".radio-sub-tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".radio-sub-tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    ["lora","device","channels"].forEach(t => {
+      const el = document.getElementById("rc-sub-" + t);
+      if (el) el.style.display = (t === btn.dataset.rtab) ? "" : "none";
+    });
+  });
+});
 </script>
 </body>
 </html>

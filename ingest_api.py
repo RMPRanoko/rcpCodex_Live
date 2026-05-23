@@ -33,6 +33,7 @@ from ui import UI_HTML
 from collections import deque
 from rooms_schema import ensure_meshtastic_schema
 from rooms_schema import upsert_mesh_node
+from rooms_schema import ensure_radio_config_schema
 
 from rcp_schema import (
     ensure_rcp_schema,
@@ -135,6 +136,7 @@ ensure_labels_db()
 ensure_rcp_schema(keyring_store.db)
 ensure_rooms_schema(keyring_store.db)
 ensure_meshtastic_schema(keyring_store.db)
+ensure_radio_config_schema(keyring_store.db)
 tam_store = TAMStoreSQLite(DB_PATH)
 
 # Operator identity (created/loaded at startup)
@@ -2680,6 +2682,66 @@ def set_radio_ports(payload: dict = Body(...)):
     return {"ok": True}
 
 
+# ── Radio Config (Meshtastic / Meshcore) ──────────────────────────────────────
+
+@app.post("/admin/radio_config/report")
+def radio_config_report(payload: dict = Body(...)):
+    """Agent reports current device config; stored as cache for the UI."""
+    fabric = (payload.get("fabric") or "meshtastic").strip()
+    config = payload.get("config") or {}
+    ts = int(time.time())
+    keyring_store.db.execute(
+        "INSERT INTO radio_config(fabric, config_json, updated_ts) VALUES(?,?,?) "
+        "ON CONFLICT(fabric) DO UPDATE SET config_json=excluded.config_json, updated_ts=excluded.updated_ts",
+        (fabric, json.dumps(config), ts),
+    )
+    keyring_store.db.commit()
+    return {"ok": True}
+
+
+@app.get("/admin/radio_config/{fabric}")
+def get_radio_config(fabric: str):
+    """UI reads cached radio config for a given fabric."""
+    row = keyring_store.db.execute(
+        "SELECT config_json, updated_ts FROM radio_config WHERE fabric=?", (fabric,)
+    ).fetchone()
+    if not row:
+        return {"ok": True, "config": None, "updated_ts": 0}
+    return {"ok": True, "config": json.loads(row[0]), "updated_ts": row[1]}
+
+
+@app.post("/admin/radio_config/{fabric}/pending")
+def queue_radio_config(fabric: str, payload: dict = Body(...)):
+    """UI submits a config update; agent picks it up on next poll."""
+    ts = int(time.time())
+    keyring_store.db.execute(
+        "INSERT INTO radio_config_pending(fabric, config_json, queued_ts) VALUES(?,?,?) "
+        "ON CONFLICT(fabric) DO UPDATE SET config_json=excluded.config_json, queued_ts=excluded.queued_ts",
+        (fabric, json.dumps(payload), ts),
+    )
+    keyring_store.db.commit()
+    return {"ok": True, "queued_ts": ts}
+
+
+@app.get("/admin/radio_config/{fabric}/pending")
+def get_pending_radio_config(fabric: str):
+    """Agent polls for a pending config write request."""
+    row = keyring_store.db.execute(
+        "SELECT config_json, queued_ts FROM radio_config_pending WHERE fabric=?", (fabric,)
+    ).fetchone()
+    if not row:
+        return {"ok": True, "pending": False}
+    return {"ok": True, "pending": True, "config": json.loads(row[0]), "queued_ts": row[1]}
+
+
+@app.delete("/admin/radio_config/{fabric}/pending")
+def clear_pending_radio_config(fabric: str):
+    """Agent clears pending after applying."""
+    keyring_store.db.execute("DELETE FROM radio_config_pending WHERE fabric=?", (fabric,))
+    keyring_store.db.commit()
+    return {"ok": True}
+
+
 @app.get("/flash/ports")
 def flash_ports():
     # Build resolved_path → by_id_symlink map; track duplicates (CP2102 with no serial#)
@@ -3263,4 +3325,6 @@ async def _sighting_push_loop():
 
 @app.get("/", response_class=HTMLResponse)
 def index():
+    if HOSTED_SLUG:
+        return UI_HTML.replace('id="panel-flash"', 'id="panel-flash" data-hosted="1"', 1)
     return UI_HTML

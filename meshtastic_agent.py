@@ -102,6 +102,244 @@ def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta:
     except Exception as e:
         print("[MESH] ingest exception:", repr(e), flush=True)
 
+def _push_radio_config(iface):
+    """Serialize current device config and POST it to the rcpCodex cache."""
+    try:
+        config_dict = {}
+
+        # localConfig can be None or a falsy-but-non-None empty proto — check both paths
+        lc = getattr(iface, "localConfig", None)
+        if lc is None:
+            ln = getattr(iface, "localNode", None)
+            if ln:
+                lc = getattr(ln, "localConfig", None)
+        print(f"[MESH] localConfig type={type(lc).__name__} "
+              f"bool={bool(lc) if lc is not None else 'N/A'}", flush=True)
+
+        if lc is not None:
+            try:
+                from google.protobuf.json_format import MessageToDict as _mtd
+            except ImportError:
+                _mtd = None
+
+            if _mtd:
+                for section in ("lora", "device", "bluetooth", "display",
+                                "network", "position", "power"):
+                    sub = getattr(lc, section, None)
+                    if sub is None:
+                        continue
+                    try:
+                        # Try with all kwargs; older protobuf doesn't support
+                        # including_default_value_fields — fall back without it
+                        try:
+                            config_dict[section] = _mtd(
+                                sub,
+                                preserving_proto_field_name=True,
+                                including_default_value_fields=True,
+                                use_integers_for_enums=False,
+                            )
+                        except TypeError:
+                            config_dict[section] = _mtd(
+                                sub,
+                                preserving_proto_field_name=True,
+                            )
+                    except Exception as se:
+                        print(f"[MESH] config section '{section}' serialize error: {se}", flush=True)
+                print(f"[MESH] config sections serialized: {list(config_dict.keys())}", flush=True)
+
+            # Regardless of MessageToDict, also pull key lora fields directly
+            # so we get tx_power / region even if they were zero-default-omitted
+            try:
+                lo = lc.lora
+                direct = {
+                    "region":      lo.region,
+                    "hop_limit":   getattr(lo, "hop_limit",    getattr(lo, "max_hops", 3)),
+                    "use_preset":  lo.use_preset,
+                    "modem_preset": lo.modem_preset,
+                    "tx_power":    lo.tx_power,
+                    "tx_enabled":  getattr(lo, "tx_enabled",   getattr(lo, "transmit_enabled", True)),
+                    "ignore_mqtt": lo.ignore_mqtt,
+                    "ok_to_mqtt":  lo.ok_to_mqtt,
+                }
+                # Merge: direct values win over MessageToDict (more reliable for enums)
+                config_dict["lora"] = {**config_dict.get("lora", {}), **direct}
+            except Exception as fe:
+                print(f"[MESH] direct lora access: {fe}", flush=True)
+
+            try:
+                dv = lc.device
+                direct_dev = {
+                    "role":             dv.role,
+                    "rebroadcast_mode": dv.rebroadcast_mode,
+                }
+                config_dict["device"] = {**config_dict.get("device", {}), **direct_dev}
+            except Exception as fe:
+                print(f"[MESH] direct device access: {fe}", flush=True)
+
+        # Log the lora section so we can verify field names and values
+        if "lora" in config_dict:
+            print(f"[MESH] lora keys:   {list(config_dict['lora'].keys())}", flush=True)
+            print(f"[MESH] lora values: {config_dict['lora']}", flush=True)
+        else:
+            print("[MESH] lora section missing from config_dict", flush=True)
+
+        # User / owner info from iface.nodes
+        try:
+            local_num = int(getattr(getattr(iface, "localNode", None), "nodeNum", 0) or 0)
+            if local_num:
+                own = (iface.nodes or {}).get(f"!{local_num:08x}", {})
+                u = own.get("user", {})
+                if u:
+                    config_dict["user"] = {
+                        "long_name":   u.get("longName", ""),
+                        "short_name":  u.get("shortName", ""),
+                        "is_licensed": u.get("isLicensed", False),
+                    }
+        except Exception as ue:
+            print(f"[MESH] user info error: {ue}", flush=True)
+
+        # Channels — try iface.channels first, fall back to localNode.channels
+        raw_channels = getattr(iface, "channels", None) or {}
+        if not raw_channels:
+            ln = getattr(iface, "localNode", None)
+            if ln:
+                raw_channels = getattr(ln, "channels", {}) or {}
+        print(f"[MESH] channels found: {len(raw_channels)}", flush=True)
+
+        channels_list = []
+        if raw_channels:
+            # iface.channels may be a list (newer meshtastic-python) or dict (older)
+            if isinstance(raw_channels, dict):
+                ch_items = sorted(raw_channels.items())
+            else:
+                ch_items = [(getattr(ch, "index", i), ch) for i, ch in enumerate(raw_channels)]
+            for idx, ch in ch_items:
+                try:
+                    from google.protobuf.json_format import MessageToDict as _mtd
+                    try:
+                        ch_dict = _mtd(ch,
+                                       preserving_proto_field_name=True,
+                                       including_default_value_fields=True,
+                                       use_integers_for_enums=False)
+                    except TypeError:
+                        ch_dict = _mtd(ch, preserving_proto_field_name=True)
+                except Exception:
+                    ch_dict = {
+                        "role": getattr(ch, "role", 0),
+                        "settings": {
+                            "name":              getattr(getattr(ch, "settings", None), "name", ""),
+                            "uplink_enabled":    getattr(getattr(ch, "settings", None), "uplink_enabled", False),
+                            "downlink_enabled":  getattr(getattr(ch, "settings", None), "downlink_enabled", False),
+                        },
+                    }
+                ch_dict["index"] = idx
+                channels_list.append(ch_dict)
+        config_dict["channels"] = channels_list
+        print(f"[MESH] channels: {len(channels_list)} reported", flush=True)
+
+        r = requests.post(
+            f"{RCP_API}/admin/radio_config/report",
+            json={"fabric": "meshtastic", "config": config_dict},
+            headers=_auth_headers(),
+            timeout=HTTP_TIMEOUT,
+        )
+        print(f"[MESH] radio config report HTTP {r.status_code}", flush=True)
+        if r.status_code != 200:
+            print(f"[MESH] config report body: {r.text[:300]}", flush=True)
+    except Exception as e:
+        print(f"[MESH] radio config report error: {e}", flush=True)
+        import traceback; traceback.print_exc()
+
+
+def _apply_radio_config(iface, config: dict):
+    """Apply a pending config dict to the connected radio."""
+    from google.protobuf.json_format import ParseDict
+
+    # Resolve localConfig — newer meshtastic-python may put it on localNode
+    lc = getattr(iface, "localConfig", None)
+    if lc is None:
+        ln = getattr(iface, "localNode", None)
+        if ln:
+            lc = getattr(ln, "localConfig", None)
+    if lc is None:
+        print("[MESH] apply: localConfig not accessible — cannot write", flush=True)
+        return
+
+    if "lora" in config:
+        try:
+            lora = dict(config["lora"])
+            # Normalize UI field names → proto field names (proto uses hop_limit / tx_enabled)
+            if "max_hops" in lora:
+                lora.setdefault("hop_limit", lora.pop("max_hops"))
+            if "transmit_enabled" in lora:
+                lora.setdefault("tx_enabled", lora.pop("transmit_enabled"))
+            print(f"[MESH] writing lora: {lora}", flush=True)
+            ParseDict(lora, lc.lora, ignore_unknown_fields=True)
+            iface.writeConfig("lora")
+            print("[MESH] lora config written", flush=True)
+        except Exception as e:
+            print(f"[MESH] lora write error: {e}", flush=True)
+            import traceback; traceback.print_exc()
+
+    if "device" in config:
+        try:
+            ParseDict(config["device"], lc.device, ignore_unknown_fields=True)
+            iface.writeConfig("device")
+            print("[MESH] device config written", flush=True)
+        except Exception as e:
+            print(f"[MESH] device write error: {e}", flush=True)
+
+    if "user" in config:
+        try:
+            u = config["user"]
+            iface.localNode.setOwner(
+                long_name=u.get("long_name") or None,
+                short_name=u.get("short_name") or None,
+                is_licensed=bool(u.get("is_licensed", False)),
+            )
+            print("[MESH] user config written", flush=True)
+        except Exception as e:
+            print(f"[MESH] user write error: {e}", flush=True)
+
+    if "channels" in config:
+        raw_ch = getattr(iface, "channels", None) or {}
+        if not raw_ch:
+            ln2 = getattr(iface, "localNode", None)
+            if ln2:
+                raw_ch = getattr(ln2, "channels", {}) or {}
+        for ch_update in config["channels"]:
+            idx = ch_update.get("index", 0)
+            try:
+                # channels may be list or dict
+                if isinstance(raw_ch, dict):
+                    if idx not in raw_ch:
+                        continue
+                    ch = raw_ch[idx]
+                else:
+                    matches = [c for c in raw_ch if getattr(c, "index", None) == idx]
+                    if not matches:
+                        continue
+                    ch = matches[0]
+                settings = ch_update.get("settings", {})
+                if "name" in settings:
+                    ch.settings.name = settings["name"]
+                if "uplink_enabled" in settings:
+                    ch.settings.uplink_enabled = bool(settings["uplink_enabled"])
+                if "downlink_enabled" in settings:
+                    ch.settings.downlink_enabled = bool(settings["downlink_enabled"])
+                if "role" in ch_update:
+                    role_map = {"PRIMARY": 1, "SECONDARY": 2, "DISABLED": 0}
+                    rv = ch_update["role"]
+                    ch.role = role_map.get(str(rv).upper(), rv) if isinstance(rv, str) else rv
+                iface.writeChannel(idx)
+                print(f"[MESH] channel {idx} written", flush=True)
+            except Exception as e:
+                print(f"[MESH] channel {idx} write error: {e}", flush=True)
+
+    time.sleep(2)
+    _push_radio_config(iface)
+
+
 def post_nodes_directory(iface):
     """
     Periodically publish Meshtastic node directory into rcp_mesh_node.
@@ -408,6 +646,14 @@ def main():
             except Exception as e:
                 print("[MESH] gateway register error:", repr(e), flush=True)
 
+            # Push radio config to rcpCodex cache on connect.
+            # Small sleep lets the library finish syncing config from the radio.
+            try:
+                time.sleep(2)
+                _push_radio_config(iface)
+            except Exception as e:
+                print("[MESH] initial config push error:", repr(e), flush=True)
+
             # keepalive loop; SerialInterface runs reader thread internally
             post_ingest(text=f"[agent] meshtastic agent online on {port}", src="mt:agent", dst=f"chan:{CHANNEL}",
                         meta={"note": "agent_start"})
@@ -418,9 +664,13 @@ def main():
             last_dir = 0.0
             last_tel = 0.0
             last_hb  = 0.0
+            last_cfg_poll = 0.0
+            last_cfg_push = 0.0
             DIR_EVERY = float(os.environ.get("RCP_DIR_EVERY", "15"))
             TEL_EVERY = float(os.environ.get("RCP_TELEMETRY_EVERY", "15"))
-            HEARTBEAT_EVERY = 30.0
+            HEARTBEAT_EVERY  = 30.0
+            CFG_POLL_EVERY   = 10.0
+            CFG_PUSH_EVERY   = 120.0
 
             while True:
                 now_s = time.time()
@@ -453,6 +703,34 @@ def main():
                         )
                     except Exception:
                         pass
+
+                # Periodic config push (backup in case initial push was missed)
+                if now_s - last_cfg_push >= CFG_PUSH_EVERY:
+                    last_cfg_push = now_s
+                    try:
+                        _push_radio_config(iface)
+                    except Exception as e:
+                        print(f"[MESH] periodic config push error: {e}", flush=True)
+
+                # Poll for pending radio config writes from the UI
+                if now_s - last_cfg_poll >= CFG_POLL_EVERY:
+                    last_cfg_poll = now_s
+                    try:
+                        r = requests.get(
+                            f"{RCP_API}/admin/radio_config/meshtastic/pending",
+                            headers=_auth_headers(),
+                            timeout=HTTP_TIMEOUT,
+                        ).json()
+                        if r.get("pending"):
+                            print("[MESH] applying pending radio config...", flush=True)
+                            _apply_radio_config(iface, r["config"])
+                            requests.delete(
+                                f"{RCP_API}/admin/radio_config/meshtastic/pending",
+                                headers=_auth_headers(),
+                                timeout=HTTP_TIMEOUT,
+                            )
+                    except Exception as e:
+                        print(f"[MESH] config poll error: {e}", flush=True)
 
                 # poll for outbound jobs...
                 try:
