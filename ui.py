@@ -74,6 +74,12 @@ UI_HTML = r"""<!doctype html>
 }
 .radio-sub-tab:hover { background: #f5f5f5; }
 .radio-sub-tab.active { background: #1a1a2e; color: white; border-color: #1a1a2e; }
+.mc-sub-tab {
+  padding: 4px 12px; font-size: 12px; border-radius: 6px;
+  border: 1px solid #ccc; cursor: pointer; background: white; color: #333;
+}
+.mc-sub-tab:hover { background: #f5f5f5; }
+.mc-sub-tab.active { background: #1a1a2e; color: white; border-color: #1a1a2e; }
 .rc-section { margin-bottom: 18px; }
 .rc-section-title { font-size: 12px; font-weight: 600; color: #444; text-transform: uppercase;
   letter-spacing: .04em; margin-bottom: 10px; padding-bottom: 5px; border-bottom: 1px solid #eee; }
@@ -515,23 +521,30 @@ UI_HTML = r"""<!doctype html>
 <!-- ── RADIO SETTINGS ────────────────────────────────── -->
 <div class="main-panel" id="panel-radio" style="display:none; margin-top:12px;">
   <div class="card">
-    <div style="display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
-      <div>
-        <h2 style="margin:0 0 3px 0;">⚙ Radio Settings — Meshtastic</h2>
-        <div class="muted" style="font-size:11px;" id="rc_status_line">Connect the Meshtastic agent to load settings.</div>
-      </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button class="btn" id="rc_refresh_btn" style="font-size:12px;">🔄 Refresh</button>
-        <button class="btn" id="rc_save_btn" style="font-size:12px; background:#1a1a2e; color:white; border-color:#1a1a2e;">💾 Save Changes</button>
-      </div>
+    <!-- Fabric selector -->
+    <div style="display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap;">
+      <button class="radio-fab-btn active" data-rfab="meshtastic" style="padding:5px 14px; font-size:12px; border-radius:6px; border:1px solid #ccc; cursor:pointer; background:#1a1a2e; color:white;">📡 Meshtastic</button>
+      <button class="radio-fab-btn" data-rfab="meshcore" style="padding:5px 14px; font-size:12px; border-radius:6px; border:1px solid #ccc; cursor:pointer; background:white; color:#333;">◈ Meshcore</button>
     </div>
 
-    <!-- Sub-tabs -->
-    <div style="display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap;">
-      <button class="radio-sub-tab active" data-rtab="lora">📡 LoRa</button>
-      <button class="radio-sub-tab" data-rtab="device">🖥 Device</button>
-      <button class="radio-sub-tab" data-rtab="channels">📻 Channels</button>
-    </div>
+    <!-- ===== MESHTASTIC PANEL ===== -->
+    <div id="rc-fab-meshtastic">
+      <div style="display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+        <div>
+          <h2 style="margin:0 0 3px 0;">⚙ Radio Settings — Meshtastic</h2>
+          <div class="muted" style="font-size:11px;" id="rc_status_line">Connect the Meshtastic agent to load settings.</div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn" id="rc_refresh_btn" style="font-size:12px;">🔄 Refresh</button>
+          <button class="btn" id="rc_save_btn" style="font-size:12px; background:#1a1a2e; color:white; border-color:#1a1a2e;">💾 Save Changes</button>
+        </div>
+      </div>
+      <!-- Meshtastic Sub-tabs -->
+      <div style="display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap;">
+        <button class="radio-sub-tab active" data-rtab="lora">📡 LoRa</button>
+        <button class="radio-sub-tab" data-rtab="device">🖥 Device</button>
+        <button class="radio-sub-tab" data-rtab="channels">📻 Channels</button>
+      </div>
 
     <!-- LoRa sub-panel -->
     <div id="rc-sub-lora">
@@ -695,6 +708,243 @@ UI_HTML = r"""<!doctype html>
       </div>
       <div id="rc_channels_list"></div>
     </div><!-- /rc-sub-channels -->
+
+    </div><!-- /rc-fab-meshtastic -->
+
+    <!-- ===== MESHCORE PANEL ===== -->
+    <div id="rc-fab-meshcore" style="display:none;">
+      <div style="display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+        <div>
+          <h2 style="margin:0 0 3px 0;">⚙ Radio Settings — Meshcore</h2>
+          <div class="muted" style="font-size:11px;" id="mc_status_line">Connect the Meshcore agent to load settings.</div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn" id="mc_refresh_btn" style="font-size:12px;">🔄 Refresh</button>
+          <button class="btn" id="mc_save_btn" style="font-size:12px; background:#1a1a2e; color:white; border-color:#1a1a2e;">💾 Save Changes</button>
+        </div>
+      </div>
+      <!-- Meshcore Sub-tabs -->
+      <div style="display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap;">
+        <button class="mc-sub-tab active" data-mctab="identity">👤 Identity</button>
+        <button class="mc-sub-tab" data-mctab="radio">📡 Radio</button>
+        <button class="mc-sub-tab" data-mctab="routing">🔀 Routing</button>
+        <button class="mc-sub-tab" data-mctab="device">🖥 Device</button>
+      </div>
+
+      <!-- Identity sub-panel -->
+      <div id="mc-sub-identity">
+        <div class="rc-section">
+          <div class="rc-section-title">Node Identity</div>
+          <div class="rc-row">
+            <label>Node Name</label>
+            <input type="text" id="mc_name" maxlength="24" class="rc-input" placeholder="e.g. MyNode" style="max-width:220px;">
+          </div>
+          <div class="rc-row">
+            <label>Public Key</label>
+            <span id="mc_pubkey" class="muted" style="font-size:11px; word-break:break-all; max-width:340px;">—</span>
+          </div>
+          <div class="rc-row">
+            <label>Node Type</label>
+            <span id="mc_adv_type" class="muted" style="font-size:12px; font-weight:600;">—</span>
+          </div>
+        </div>
+        <div class="rc-section">
+          <div class="rc-section-title">Position</div>
+          <div id="mc-pos-map" style="height:220px; border-radius:8px; border:1px solid #ddd; margin-bottom:10px; z-index:1;"></div>
+          <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:4px;">
+            <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:140px;">
+              <label style="min-width:60px; font-size:12px; color:#555;">Latitude</label>
+              <input type="number" id="mc_lat" step="0.000001" class="rc-input" placeholder="40.549217" style="flex:1; max-width:140px;">
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:140px;">
+              <label style="min-width:68px; font-size:12px; color:#555;">Longitude</label>
+              <input type="number" id="mc_lon" step="0.000001" class="rc-input" placeholder="-79.980021" style="flex:1; max-width:140px;">
+            </div>
+          </div>
+          <p class="muted" style="font-size:10px; margin:2px 0 0;">Click the map to place a pin, drag to adjust, or enter coordinates manually.</p>
+          <div class="rc-row" style="margin-top:10px;">
+            <label>Advertise Position</label>
+            <label class="toggle"><input type="checkbox" id="mc_adv_loc"><span class="slider"></span></label>
+          </div>
+        </div>
+      </div><!-- /mc-sub-identity -->
+
+      <!-- Radio sub-panel -->
+      <div id="mc-sub-radio" style="display:none;">
+        <div class="rc-section">
+          <div class="rc-section-title">RF Parameters</div>
+          <div class="rc-row">
+            <label>Frequency (MHz)</label>
+            <input type="number" id="mc_freq" step="0.001" min="400" max="1000" class="rc-input" placeholder="e.g. 910.525" style="max-width:160px;">
+          </div>
+          <div class="rc-row">
+            <label>Bandwidth (kHz)</label>
+            <select id="mc_bw" class="rc-select">
+              <option value="7.8">7.8</option>
+              <option value="10.4">10.4</option>
+              <option value="15.6">15.6</option>
+              <option value="20.8">20.8</option>
+              <option value="31.25">31.25</option>
+              <option value="41.7">41.7</option>
+              <option value="62.5">62.5</option>
+              <option value="125">125</option>
+              <option value="250">250</option>
+              <option value="500">500</option>
+            </select>
+          </div>
+          <div class="rc-row">
+            <label>Spreading Factor</label>
+            <select id="mc_sf" class="rc-select">
+              <option value="5">5</option><option value="6">6</option><option value="7">7</option>
+              <option value="8">8</option><option value="9">9</option><option value="10">10</option>
+              <option value="11">11</option><option value="12">12</option>
+            </select>
+          </div>
+          <div class="rc-row">
+            <label>Coding Rate</label>
+            <select id="mc_cr" class="rc-select">
+              <option value="5">5</option><option value="6">6</option>
+              <option value="7">7</option><option value="8">8</option>
+            </select>
+          </div>
+          <div class="rc-row">
+            <label>TX Power (dBm)</label>
+            <input type="number" id="mc_tx_power" min="1" max="22" class="rc-input" style="max-width:80px;">
+            <span id="mc_max_tx_power" class="muted" style="font-size:11px; margin-left:6px;"></span>
+          </div>
+          <div class="rc-row">
+            <label>Enable Repeat Mode</label>
+            <label class="toggle"><input type="checkbox" id="mc_repeat"><span class="slider"></span></label>
+          </div>
+        </div>
+      </div><!-- /mc-sub-radio -->
+
+      <!-- Routing sub-panel -->
+      <div id="mc-sub-routing" style="display:none;">
+        <div class="rc-section">
+          <div class="rc-section-title">Flood / Routing</div>
+          <div class="rc-row">
+            <label>Loop Detection</label>
+            <select id="mc_loop_detect" class="rc-select">
+              <option value="off">Off</option>
+              <option value="minimal">Minimal</option>
+              <option value="moderate">Moderate</option>
+              <option value="strict">Strict</option>
+            </select>
+          </div>
+          <div class="rc-row">
+            <label>Flood TX Delay</label>
+            <input type="number" id="mc_txdelay" step="0.1" min="0" max="2" class="rc-input" placeholder="0.0" style="max-width:90px;">
+            <span class="muted" style="font-size:11px; margin-left:6px;">0–2 factor</span>
+          </div>
+          <div class="rc-row">
+            <label>Direct TX Delay</label>
+            <input type="number" id="mc_direct_txdelay" step="0.1" min="0" max="2" class="rc-input" placeholder="0.0" style="max-width:90px;">
+            <span class="muted" style="font-size:11px; margin-left:6px;">0–2 factor</span>
+          </div>
+          <div class="rc-row">
+            <label>Duty Cycle (%)</label>
+            <input type="number" id="mc_dutycycle" min="1" max="100" class="rc-input" placeholder="100" style="max-width:90px;">
+          </div>
+          <div class="rc-row">
+            <label>Flood Max Hops</label>
+            <input type="number" id="mc_flood_max" min="0" max="64" class="rc-input" placeholder="0" style="max-width:90px;">
+            <span class="muted" style="font-size:11px; margin-left:6px;">0 = unlimited</span>
+          </div>
+        </div>
+        <div class="rc-section">
+          <div class="rc-section-title">Advertisement Intervals</div>
+          <div class="rc-row">
+            <label>Advert Interval</label>
+            <input type="number" id="mc_advert_interval" min="60" max="240" class="rc-input" style="max-width:90px;">
+            <span class="muted" style="font-size:11px; margin-left:6px;">minutes (60–240)</span>
+          </div>
+          <div class="rc-row">
+            <label>Flood Advert Interval</label>
+            <input type="number" id="mc_flood_advert_interval" min="3" max="168" class="rc-input" style="max-width:90px;">
+            <span class="muted" style="font-size:11px; margin-left:6px;">hours (3–168)</span>
+          </div>
+        </div>
+        <div class="rc-section">
+          <div class="rc-section-title">Path / ACK</div>
+          <div class="rc-row">
+            <label>Path Hash Mode</label>
+            <select id="mc_path_hash_mode" class="rc-select">
+              <option value="0">0 — 1 byte</option>
+              <option value="1">1 — 2 bytes</option>
+              <option value="2">2 — 3 bytes</option>
+            </select>
+          </div>
+          <div class="rc-row">
+            <label>Multi-Acks</label>
+            <label class="toggle"><input type="checkbox" id="mc_multi_acks"><span class="slider"></span></label>
+          </div>
+        </div>
+      </div><!-- /mc-sub-routing -->
+
+      <!-- Device sub-panel -->
+      <div id="mc-sub-device" style="display:none;">
+        <div class="rc-section">
+          <div class="rc-section-title">Behaviour</div>
+          <div class="rc-row">
+            <label>Manual Add Contacts</label>
+            <label class="toggle"><input type="checkbox" id="mc_manual_add"><span class="slider"></span></label>
+          </div>
+          <div class="rc-row">
+            <label>Power Saving</label>
+            <label class="toggle"><input type="checkbox" id="mc_powersaving"><span class="slider"></span></label>
+          </div>
+        </div>
+        <div class="rc-section">
+          <div class="rc-section-title">Telemetry Modes</div>
+          <div class="rc-row">
+            <label>Base Telemetry</label>
+            <select id="mc_tel_base" class="rc-select">
+              <option value="0">0 — Off</option>
+              <option value="1">1 — Minimal</option>
+              <option value="2">2 — Standard</option>
+              <option value="3">3 — Full</option>
+            </select>
+          </div>
+          <div class="rc-row">
+            <label>Location Telemetry</label>
+            <select id="mc_tel_loc" class="rc-select">
+              <option value="0">0 — Off</option>
+              <option value="1">1 — Minimal</option>
+              <option value="2">2 — Standard</option>
+              <option value="3">3 — Full</option>
+            </select>
+          </div>
+          <div class="rc-row">
+            <label>Environment Telemetry</label>
+            <select id="mc_tel_env" class="rc-select">
+              <option value="0">0 — Off</option>
+              <option value="1">1 — Minimal</option>
+              <option value="2">2 — Standard</option>
+              <option value="3">3 — Full</option>
+            </select>
+          </div>
+        </div>
+        <!-- Room Server only — hidden by default, shown when adv_type=3 -->
+        <div class="rc-section mc-room-only" style="display:none;">
+          <div class="rc-section-title">Room Server</div>
+          <div class="rc-row">
+            <label>Read-Only Mode</label>
+            <label class="toggle"><input type="checkbox" id="mc_allow_read_only"><span class="slider"></span></label>
+            <span class="muted" style="font-size:11px; margin-left:6px;">Guests can read but not write</span>
+          </div>
+        </div>
+        <!-- Bridge capable only — hidden by default, shown when bridge_type is set -->
+        <div class="rc-section mc-bridge-only" style="display:none;">
+          <div class="rc-section-title">Bridge</div>
+          <div class="rc-row">
+            <label>Bridge Enabled</label>
+            <label class="toggle"><input type="checkbox" id="mc_bridge_enabled"><span class="slider"></span></label>
+          </div>
+        </div>
+      </div><!-- /mc-sub-device -->
+
+    </div><!-- /rc-fab-meshcore -->
 
   </div><!-- /card -->
 </div><!-- /panel-radio -->
@@ -3404,6 +3654,8 @@ document.querySelectorAll(".main-tab").forEach(btn => {
     }
     if (tab === "radio") {
       rcLoadConfig();
+      // also pre-fetch meshcore config so switching fabric is instant
+      mcLoadConfig && mcLoadConfig();
     }
   });
 });
@@ -3450,12 +3702,45 @@ document.querySelectorAll("#flash_mc_type_row .mesh-fab-tab").forEach(btn => {
 document.getElementById("flash_scan_ports")?.addEventListener("click", flashScanPorts);
 
 // Radio Port Assignment card
+function rpRenderPorts(ports, assignedMesh, assignedMc) {
+  if (!ports || !ports.length) return;
+  const list = document.getElementById("rp_port_list");
+  const warn = (ports.length >= 2 && (!assignedMesh || !assignedMc))
+    ? `<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
+        ⚠️ <b>${ports.length} serial ports detected — please assign each radio below.</b>
+       </div>` : "";
+  list.innerHTML = warn + ports.map(p => {
+    const port = p.port || p;
+    const desc = p.desc || port;
+    const isMesh = assignedMesh && assignedMesh === port;
+    const isMc   = assignedMc   && assignedMc   === port;
+    const badge  = isMesh ? ' <span style="color:#1a3a5c;font-weight:600;">[Meshtastic]</span>'
+                 : isMc   ? ' <span style="color:#4a9eff;font-weight:600;">[Meshcore]</span>' : "";
+    return `<div style="margin-bottom:6px;padding:6px 10px;background:#f5f5f5;border-radius:8px;">
+      <div style="color:#444;font-size:12px;margin-bottom:3px;">${desc}${badge}</div>
+      <div style="font-family:monospace;font-size:11px;color:#555;margin-bottom:4px;">${port}</div>
+      <div style="display:flex;gap:10px;">
+        <span style="font-size:11px;color:#888;cursor:pointer;text-decoration:underline;"
+          onclick="document.getElementById('rp_meshtastic').value='${port}'">[→ Set as Meshtastic]</span>
+        <span style="font-size:11px;color:#4a9eff;cursor:pointer;text-decoration:underline;"
+          onclick="document.getElementById('rp_meshcore').value='${port}'">[→ Set as Meshcore]</span>
+      </div>
+    </div>`;
+  }).join("");
+}
+
 (async () => {
   try {
     const d = await fetch(API + "/admin/radio_ports").then(r => r.json());
     if (d.ok) {
-      document.getElementById("rp_meshtastic").value = d.ports.meshtastic || "";
-      document.getElementById("rp_meshcore").value   = d.ports.meshcore   || "";
+      const mesh = d.ports.meshtastic || "";
+      const mc   = d.ports.meshcore   || "";
+      document.getElementById("rp_meshtastic").value = mesh;
+      document.getElementById("rp_meshcore").value   = mc;
+      // If agent already reported available ports, show them automatically
+      if (d.available_ports && d.available_ports.length) {
+        rpRenderPorts(d.available_ports, mesh, mc);
+      }
     }
   } catch(e) {}
 })();
@@ -3463,42 +3748,41 @@ document.getElementById("flash_scan_ports")?.addEventListener("click", flashScan
 document.getElementById("rp_scan_btn")?.addEventListener("click", async () => {
   const list = document.getElementById("rp_port_list");
   list.textContent = "Scanning…";
+  const mc   = document.getElementById("rp_meshcore").value.trim();
+  const mesh = document.getElementById("rp_meshtastic").value.trim();
   try {
+    // Try agent-reported ports first (works for hosted/Windows); fall back to server-side scan (Pi)
+    const rpData = await fetch(API + "/admin/radio_ports").then(r => r.json());
+    if (rpData.available_ports && rpData.available_ports.length) {
+      rpRenderPorts(rpData.available_ports, mesh, mc);
+      return;
+    }
+    // Pi self-hosted: scan server-side
     const d = await fetch(API + "/flash/ports").then(r => r.json());
     const ports = d.ports || [];
     if (!ports.length) { list.textContent = "No serial ports found."; return; }
-
-    const mc   = document.getElementById("rp_meshcore").value.trim();
-    const mesh = document.getElementById("rp_meshtastic").value.trim();
     let warn = "";
-
     if (ports.length >= 2 && (!mc || !mesh)) {
-      warn += `<div style="background:#fff3cd; border:1px solid #ffc107; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12px;">
-        ⚠️ <b>${ports.length} radios detected with at least one port unassigned.</b>
-        Both agents will auto-detect and may connect to the same device — causing the LED-flicker conflict.
-        Assign each radio below, then Save.
-      </div>`;
+      warn = `<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
+        ⚠️ <b>${ports.length} radios detected — assign each radio below, then Save.</b></div>`;
     }
     if (ports.some(p => p.duplicate_id)) {
-      warn += `<div style="background:#fff3cd; border:1px solid #ffc107; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12px;">
-        ⚠️ <b>These radios share the same USB ID</b> (CP2102 chip with no unique serial number).
-        Stable by-id paths are unavailable — use the ttyUSB paths below and keep each radio plugged into the same physical USB port.
-      </div>`;
+      warn += `<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
+        ⚠️ <b>These radios share the same USB ID.</b> Use ttyUSB paths and keep each radio in the same USB port.</div>`;
     }
-
     list.innerHTML = warn + ports.map(p => {
       const stablePath = p.by_id || p.port;
       const pathLabel = p.by_id
-        ? `<span style="font-family:monospace; font-size:11px; color:#1a3a5c;">${p.by_id}</span> <span class="muted" style="font-size:10px;">(→ ${p.resolved})</span>`
-        : `<span style="font-family:monospace; font-size:11px;">${p.port}</span>`;
-      return `<div style="margin-bottom:6px; padding:6px 10px; background:#f5f5f5; border-radius:8px;">
-        <div style="color:#444; font-size:12px; margin-bottom:3px;">${p.desc || p.port}</div>
+        ? `<span style="font-family:monospace;font-size:11px;color:#1a3a5c;">${p.by_id}</span> <span class="muted" style="font-size:10px;">(→ ${p.resolved})</span>`
+        : `<span style="font-family:monospace;font-size:11px;">${p.port}</span>`;
+      return `<div style="margin-bottom:6px;padding:6px 10px;background:#f5f5f5;border-radius:8px;">
+        <div style="color:#444;font-size:12px;margin-bottom:3px;">${p.desc || p.port}</div>
         <div style="margin-bottom:4px;">${pathLabel}</div>
-        <div style="display:flex; gap:10px;">
-          <span style="font-size:11px; color:#4a9eff; cursor:pointer; text-decoration:underline;"
-            onclick="document.getElementById('rp_meshcore').value='${stablePath}'">[→ Set as Meshcore]</span>
-          <span style="font-size:11px; color:#888; cursor:pointer; text-decoration:underline;"
+        <div style="display:flex;gap:10px;">
+          <span style="font-size:11px;color:#888;cursor:pointer;text-decoration:underline;"
             onclick="document.getElementById('rp_meshtastic').value='${stablePath}'">[→ Set as Meshtastic]</span>
+          <span style="font-size:11px;color:#4a9eff;cursor:pointer;text-decoration:underline;"
+            onclick="document.getElementById('rp_meshcore').value='${stablePath}'">[→ Set as Meshcore]</span>
         </div>
       </div>`;
     }).join("");
@@ -4144,6 +4428,254 @@ document.querySelectorAll(".radio-sub-tab").forEach(btn => {
       if (el) el.style.display = (t === btn.dataset.rtab) ? "" : "none";
     });
   });
+});
+
+// ===== Radio fabric selector =====
+document.querySelectorAll(".radio-fab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".radio-fab-btn").forEach(b => {
+      b.style.background = "white"; b.style.color = "#333";
+    });
+    btn.style.background = "#1a1a2e"; btn.style.color = "white";
+    const fab = btn.dataset.rfab;
+    document.getElementById("rc-fab-meshtastic").style.display = fab === "meshtastic" ? "" : "none";
+    document.getElementById("rc-fab-meshcore").style.display   = fab === "meshcore"   ? "" : "none";
+    if (fab === "meshcore") mcLoadConfig();
+    else rcLoadConfig();
+  });
+});
+
+// ===== Meshcore sub-tab switching =====
+document.querySelectorAll(".mc-sub-tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".mc-sub-tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    ["identity", "radio", "routing", "device"].forEach(t => {
+      const el = document.getElementById("mc-sub-" + t);
+      if (el) el.style.display = (t === btn.dataset.mctab) ? "" : "none";
+    });
+    // Leaflet needs invalidateSize when its container becomes visible
+    if (btn.dataset.mctab === "identity" && _mcPosMap) {
+      setTimeout(() => _mcPosMap.invalidateSize(), 50);
+    }
+  });
+});
+
+// ===== Meshcore position map =====
+let _mcPosMap = null;
+let _mcPosMarker = null;
+
+function mcInitPosMap(lat, lon) {
+  if (!window.L) return;
+  const hasPos = lat != null && lon != null && (lat !== 0 || lon !== 0);
+  const cLat   = hasPos ? lat : 39.8283;
+  const cLon   = hasPos ? lon : -98.5795;
+  const zoom   = hasPos ? 10 : 3;
+
+  if (!_mcPosMap) {
+    _mcPosMap = L.map("mc-pos-map", {zoomControl: true, attributionControl: false})
+                 .setView([cLat, cLon], zoom);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom:18}).addTo(_mcPosMap);
+
+    _mcPosMap.on("click", e => {
+      const p = e.latlng;
+      document.getElementById("mc_lat").value = p.lat.toFixed(6);
+      document.getElementById("mc_lon").value = p.lng.toFixed(6);
+      if (_mcPosMarker) _mcPosMarker.setLatLng(p);
+      else {
+        _mcPosMarker = L.marker(p, {draggable:true}).addTo(_mcPosMap);
+        _mcPosMarker.on("dragend", ev => {
+          const q = ev.target.getLatLng();
+          document.getElementById("mc_lat").value = q.lat.toFixed(6);
+          document.getElementById("mc_lon").value = q.lng.toFixed(6);
+        });
+      }
+    });
+  } else {
+    _mcPosMap.setView([cLat, cLon], zoom);
+  }
+
+  if (hasPos) {
+    if (_mcPosMarker) _mcPosMarker.setLatLng([lat, lon]);
+    else {
+      _mcPosMarker = L.marker([lat, lon], {draggable:true}).addTo(_mcPosMap);
+      _mcPosMarker.on("dragend", ev => {
+        const q = ev.target.getLatLng();
+        document.getElementById("mc_lat").value = q.lat.toFixed(6);
+        document.getElementById("mc_lon").value = q.lng.toFixed(6);
+      });
+    }
+  }
+
+  // Leaflet needs a size hint when revealed inside a hidden panel
+  setTimeout(() => _mcPosMap && _mcPosMap.invalidateSize(), 100);
+}
+
+// Sync typed lat/lon → map marker
+["mc_lat","mc_lon"].forEach(id => {
+  document.getElementById(id)?.addEventListener("change", () => {
+    const lat = parseFloat(document.getElementById("mc_lat")?.value);
+    const lon = parseFloat(document.getElementById("mc_lon")?.value);
+    if (!isNaN(lat) && !isNaN(lon)) mcInitPosMap(lat, lon);
+  });
+});
+
+// ===== Meshcore config load =====
+const MC_ADV_TYPE_MAP = {0:"NONE", 1:"CLIENT", 2:"REPEATER", 3:"ROOM SERVER", 4:"SENSOR"};
+
+function mcSetStatus(msg, color) {
+  const el = document.getElementById("mc_status_line");
+  if (el) { el.textContent = msg; el.style.color = color || ""; }
+}
+
+function mcSetBwDropdown(val) {
+  const el = document.getElementById("mc_bw");
+  if (!el || val == null) return;
+  const opts  = Array.from(el.options).map(o => parseFloat(o.value));
+  const target = parseFloat(val);
+  const closest = opts.reduce((a, b) => Math.abs(b - target) < Math.abs(a - target) ? b : a);
+  el.value = String(closest);
+}
+
+async function mcLoadConfig() {
+  mcSetStatus("Loading...", "#888");
+  try {
+    const data = await fetch(`${API}/admin/radio_config/meshcore`).then(r => r.json());
+    if (!data.ok || !data.config) {
+      mcSetStatus("No config cached — Meshcore agent not yet connected or radio not online.", "#888");
+      return;
+    }
+    const cfg = data.config;
+    const ts  = data.updated_ts ? new Date(data.updated_ts * 1000).toLocaleTimeString() : "?";
+    const el  = id => document.getElementById(id);
+
+    // Identity
+    const id = cfg.identity || {};
+    if (el("mc_name"))    el("mc_name").value    = id.name || "";
+    if (el("mc_pubkey"))  el("mc_pubkey").textContent = id.public_key || "—";
+    const advType = MC_ADV_TYPE_MAP[id.adv_type] || String(id.adv_type ?? "—");
+    if (el("mc_adv_type")) el("mc_adv_type").textContent = advType;
+    const lat = id.lat ?? null, lon = id.lon ?? null;
+    if (el("mc_lat"))  el("mc_lat").value  = lat != null ? lat : "";
+    if (el("mc_lon"))  el("mc_lon").value  = lon != null ? lon : "";
+    if (el("mc_adv_loc")) el("mc_adv_loc").checked = !!(id.adv_loc_policy);
+
+    // Show/hide type-specific sections
+    const isRoom   = id.adv_type === 3;
+    document.querySelectorAll(".mc-room-only").forEach(e => e.style.display = isRoom ? "" : "none");
+
+    // Radio
+    const rad = cfg.radio || {};
+    if (el("mc_freq"))     el("mc_freq").value     = rad.freq ?? "";
+    mcSetBwDropdown(rad.bw);
+    if (el("mc_sf"))       el("mc_sf").value        = String(rad.sf ?? 7);
+    if (el("mc_cr"))       el("mc_cr").value        = String(rad.cr ?? 5);
+    if (el("mc_tx_power")) el("mc_tx_power").value  = rad.tx_power ?? "";
+    if (el("mc_max_tx_power") && rad.max_tx_power)
+      el("mc_max_tx_power").textContent = `(max: ${rad.max_tx_power} dBm)`;
+
+    // Advanced (binary protocol fields)
+    const adv = cfg.advanced || {};
+    if (el("mc_multi_acks"))     el("mc_multi_acks").checked     = !!(adv.multi_acks);
+    if (el("mc_path_hash_mode")) el("mc_path_hash_mode").value   = String(adv.path_hash_mode ?? 0);
+    if (el("mc_manual_add"))     el("mc_manual_add").checked     = !!(adv.manual_add_contacts);
+    if (el("mc_tel_base"))       el("mc_tel_base").value         = String(adv.telemetry_mode_base ?? 0);
+    if (el("mc_tel_loc"))        el("mc_tel_loc").value          = String(adv.telemetry_mode_loc  ?? 0);
+    if (el("mc_tel_env"))        el("mc_tel_env").value          = String(adv.telemetry_mode_env  ?? 0);
+
+    // CLI vars (routing + device)
+    const cv = cfg.cli_vars || {};
+    if (el("mc_loop_detect"))         el("mc_loop_detect").value           = cv["loop.detect"]          || "off";
+    if (el("mc_txdelay"))             el("mc_txdelay").value               = cv["txdelay"]              ?? "";
+    if (el("mc_direct_txdelay"))      el("mc_direct_txdelay").value        = cv["direct.txdelay"]       ?? "";
+    if (el("mc_dutycycle"))           el("mc_dutycycle").value             = cv["dutycycle"]            ?? "";
+    if (el("mc_flood_max"))           el("mc_flood_max").value             = cv["flood.max"]            ?? "";
+    if (el("mc_advert_interval"))     el("mc_advert_interval").value       = cv["advert.interval"]      ?? "";
+    if (el("mc_flood_advert_interval")) el("mc_flood_advert_interval").value = cv["flood.advert.interval"] ?? "";
+    if (el("mc_powersaving"))         el("mc_powersaving").checked         = cv["powersaving"] === "on";
+    if (el("mc_allow_read_only"))     el("mc_allow_read_only").checked     = cv["allow.read.only"] === "on";
+    const hasBridge = cv["bridge.type"] && cv["bridge.type"] !== "none";
+    document.querySelectorAll(".mc-bridge-only").forEach(e => e.style.display = hasBridge ? "" : "none");
+    if (el("mc_bridge_enabled"))      el("mc_bridge_enabled").checked      = cv["bridge.enabled"] === "on";
+
+    // Init position map after panel is visible
+    setTimeout(() => mcInitPosMap(lat, lon), 50);
+
+    mcSetStatus(`Loaded at ${ts}`, "#2a8b45");
+  } catch(e) {
+    mcSetStatus("Error: " + e, "#cc4444");
+  }
+}
+
+document.getElementById("mc_refresh_btn")?.addEventListener("click", mcLoadConfig);
+
+// ===== Meshcore config save =====
+document.getElementById("mc_save_btn")?.addEventListener("click", async () => {
+  const el  = id => document.getElementById(id);
+  const num = (id, fb) => { const v = parseFloat(el(id)?.value); return isNaN(v) ? fb : v; };
+  const int = (id, fb) => { const v = parseInt(el(id)?.value);   return isNaN(v) ? fb : v; };
+  const str = id => (el(id)?.value || "").trim();
+
+  // CLI vars — only include fields the user has touched (non-empty)
+  const cli_vars = {};
+  const addCli = (key, id, transform) => {
+    const raw = el(id)?.value;
+    if (raw !== null && raw !== undefined && raw !== "") {
+      cli_vars[key] = transform ? transform(raw) : raw;
+    }
+  };
+  addCli("loop.detect",            "mc_loop_detect",           v => v);
+  addCli("txdelay",                "mc_txdelay",               v => parseFloat(v));
+  addCli("direct.txdelay",         "mc_direct_txdelay",        v => parseFloat(v));
+  addCli("dutycycle",              "mc_dutycycle",             v => parseInt(v));
+  addCli("flood.max",              "mc_flood_max",             v => parseInt(v));
+  addCli("advert.interval",        "mc_advert_interval",       v => parseInt(v));
+  addCli("flood.advert.interval",  "mc_flood_advert_interval", v => parseInt(v));
+  cli_vars["powersaving"]      = el("mc_powersaving")?.checked     ? "on" : "off";
+  cli_vars["allow.read.only"]  = el("mc_allow_read_only")?.checked ? "on" : "off";
+  cli_vars["bridge.enabled"]   = el("mc_bridge_enabled")?.checked  ? "on" : "off";
+
+  const payload = {
+    identity: {
+      name:           str("mc_name"),
+      lat:            num("mc_lat", 0),
+      lon:            num("mc_lon", 0),
+      adv_loc_policy: el("mc_adv_loc")?.checked ? 1 : 0,
+    },
+    radio: {
+      freq:     num("mc_freq", null),
+      bw:       num("mc_bw",   null),
+      sf:       int("mc_sf",   null),
+      cr:       int("mc_cr",   null),
+      tx_power: int("mc_tx_power", null),
+      repeat:   el("mc_repeat")?.checked ? 1 : 0,
+    },
+    advanced: {
+      multi_acks:           el("mc_multi_acks")?.checked ? 1 : 0,
+      manual_add_contacts:  !!(el("mc_manual_add")?.checked),
+      path_hash_mode:       int("mc_path_hash_mode", 0),
+      telemetry_mode_base:  int("mc_tel_base", 0),
+      telemetry_mode_loc:   int("mc_tel_loc",  0),
+      telemetry_mode_env:   int("mc_tel_env",  0),
+    },
+    cli_vars,
+  };
+
+  mcSetStatus("Queuing config update...", "#888");
+  try {
+    const r = await fetch(`${API}/admin/radio_config/meshcore/pending`, {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(payload),
+    }).then(r => r.json());
+    if (r.ok) {
+      mcSetStatus("✅ Queued — agent will apply within 10 seconds.", "#2a8b45");
+    } else {
+      mcSetStatus("Error: " + JSON.stringify(r), "#cc4444");
+    }
+  } catch(e) {
+    mcSetStatus("Error: " + e, "#cc4444");
+  }
 });
 </script>
 </body>

@@ -54,36 +54,82 @@ def _port_valid_for_os(port: str) -> bool:
     return not port.upper().startswith("COM")
 
 
-def _autodetect_port() -> str | None:
+def _autodetect_port(exclude: str | None = None) -> str | None:
+    """Find the first available serial port, skipping any port claimed by another agent."""
     import sys
     if sys.platform == "win32":
         try:
             import serial.tools.list_ports
-            ports = [p.device for p in serial.tools.list_ports.comports()]
-            if ports:
-                print(f"[MESH] Auto-detected Windows port: {ports[0]}", flush=True)
-                return ports[0]
+            for p in serial.tools.list_ports.comports():
+                if exclude and p.device.upper() == exclude.upper():
+                    print(f"[MESH] Skipping {p.device!r} (in use by meshcore agent)", flush=True)
+                    continue
+                print(f"[MESH] Auto-detected Windows port: {p.device}", flush=True)
+                return p.device
         except Exception:
             pass
         return None
     candidates = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/ttyUSB*"))
-    return candidates[0] if candidates else None
+    for c in candidates:
+        if exclude and c == exclude:
+            continue
+        return c
+    return None
+
+
+def _list_all_serial_ports() -> list:
+    """Return all available serial ports with descriptions, platform-aware."""
+    import sys
+    result = []
+    try:
+        import serial.tools.list_ports
+        for p in serial.tools.list_ports.comports():
+            result.append({"port": p.device, "desc": p.description or p.device})
+        return result
+    except Exception:
+        pass
+    # Linux fallback: glob
+    if sys.platform != "win32":
+        for pat in ("/dev/ttyACM*", "/dev/ttyUSB*", "/dev/serial/by-id/*"):
+            for g in sorted(glob.glob(pat)):
+                result.append({"port": g, "desc": g})
+    return result
+
+
+def _report_available_ports() -> None:
+    ports = _list_all_serial_ports()
+    try:
+        requests.post(
+            f"{RCP_API}/admin/agent/ports_report",
+            json={"ports": ports},
+            headers=_auth_headers(),
+            timeout=HTTP_TIMEOUT,
+        )
+    except Exception:
+        pass
 
 
 def pick_port() -> str | None:
+    mc_port = None
     try:
         r = requests.get(f"{RCP_API}/admin/radio_ports", headers=_auth_headers(), timeout=3)
         if r.status_code == 200:
-            assigned = r.json().get("ports", {}).get("meshtastic", "").strip()
+            data = r.json().get("ports", {})
+            assigned = data.get("meshtastic", "").strip()
+            mc_port  = data.get("meshcore",    "").strip() or None
             if assigned:
                 if _port_valid_for_os(assigned):
                     return assigned
-                print(f"[MESH] Skipping API port {assigned!r} (wrong OS format)", flush=True)
+                # Port was assigned from a different OS — don't fall through to auto-detect;
+                # wait for user to set a correct port via the dashboard.
+                print(f"[MESH] Waiting: API port {assigned!r} is a {('Linux' if assigned.startswith('/dev/') else 'Windows')} path, not valid on this OS. Set a port via the dashboard.", flush=True)
+                return None
     except Exception:
         pass
     if PORT and _port_valid_for_os(PORT):
         return PORT
-    return _autodetect_port()
+    # No explicit assignment — auto-detect but skip whatever meshcore is using
+    return _autodetect_port(exclude=mc_port)
 
 def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta: dict | None = None, room_id: str | None = None):
     payload = {
@@ -251,11 +297,25 @@ def _push_radio_config(iface):
         import traceback; traceback.print_exc()
 
 
+def _write_config_section(iface, section: str) -> None:
+    """Write a config section to the radio — handles both meshtastic-python 1.x and 2.x."""
+    # 2.x: writeConfig lives on localNode; 1.x: it lives directly on iface
+    ln = getattr(iface, "localNode", None)
+    if ln and hasattr(ln, "writeConfig"):
+        ln.writeConfig(section)
+        print(f"[MESH] {section} config written via localNode.writeConfig", flush=True)
+    elif hasattr(iface, "writeConfig"):
+        iface.writeConfig(section)
+        print(f"[MESH] {section} config written via iface.writeConfig", flush=True)
+    else:
+        raise RuntimeError(f"No writeConfig method found on iface or localNode")
+
+
 def _apply_radio_config(iface, config: dict):
     """Apply a pending config dict to the connected radio."""
     from google.protobuf.json_format import ParseDict
 
-    # Resolve localConfig — newer meshtastic-python may put it on localNode
+    # Resolve localConfig — 2.x puts it on localNode, 1.x directly on iface
     lc = getattr(iface, "localConfig", None)
     if lc is None:
         ln = getattr(iface, "localNode", None)
@@ -275,8 +335,7 @@ def _apply_radio_config(iface, config: dict):
                 lora.setdefault("tx_enabled", lora.pop("transmit_enabled"))
             print(f"[MESH] writing lora: {lora}", flush=True)
             ParseDict(lora, lc.lora, ignore_unknown_fields=True)
-            iface.writeConfig("lora")
-            print("[MESH] lora config written", flush=True)
+            _write_config_section(iface, "lora")
         except Exception as e:
             print(f"[MESH] lora write error: {e}", flush=True)
             import traceback; traceback.print_exc()
@@ -284,8 +343,7 @@ def _apply_radio_config(iface, config: dict):
     if "device" in config:
         try:
             ParseDict(config["device"], lc.device, ignore_unknown_fields=True)
-            iface.writeConfig("device")
-            print("[MESH] device config written", flush=True)
+            _write_config_section(iface, "device")
         except Exception as e:
             print(f"[MESH] device write error: {e}", flush=True)
 
@@ -598,10 +656,15 @@ def main():
     # subscribe once
     pub.subscribe(on_receive, "meshtastic.receive")
 
+    last_ports_report_idle = 0.0
     while True:
         port = pick_port()
         if not port:
-            print("[MESH] No serial port found (/dev/ttyACM* or /dev/ttyUSB*). Waiting...", flush=True)
+            # Report available ports even while waiting so the user can assign one via the dashboard
+            now_idle = time.time()
+            if now_idle - last_ports_report_idle >= 30.0:
+                _report_available_ports()
+                last_ports_report_idle = now_idle
             time.sleep(POLL_RECONNECT_SEC)
             continue
 
@@ -666,11 +729,14 @@ def main():
             last_hb  = 0.0
             last_cfg_poll = 0.0
             last_cfg_push = 0.0
+            last_ports_report = 0.0
             DIR_EVERY = float(os.environ.get("RCP_DIR_EVERY", "15"))
             TEL_EVERY = float(os.environ.get("RCP_TELEMETRY_EVERY", "15"))
             HEARTBEAT_EVERY  = 30.0
             CFG_POLL_EVERY   = 10.0
             CFG_PUSH_EVERY   = 120.0
+            PORTS_EVERY      = 30.0
+            _report_available_ports()  # report immediately on connect
 
             while True:
                 now_s = time.time()
@@ -705,6 +771,10 @@ def main():
                         pass
 
                 # Periodic config push (backup in case initial push was missed)
+                if now_s - last_ports_report >= PORTS_EVERY:
+                    last_ports_report = now_s
+                    _report_available_ports()
+
                 if now_s - last_cfg_push >= CFG_PUSH_EVERY:
                     last_cfg_push = now_s
                     try:

@@ -63,36 +63,79 @@ def _port_valid_for_os(port: str) -> bool:
     return not port.upper().startswith("COM")
 
 
-def _autodetect_port() -> str | None:
+def _list_all_serial_ports() -> list:
+    import sys
+    result = []
+    try:
+        import serial.tools.list_ports
+        for p in serial.tools.list_ports.comports():
+            result.append({"port": p.device, "desc": p.description or p.device})
+        return result
+    except Exception:
+        pass
+    if sys.platform != "win32":
+        for pat in ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/serial/by-id/*"):
+            for g in sorted(glob.glob(pat)):
+                result.append({"port": g, "desc": g})
+    return result
+
+
+def _report_available_ports() -> None:
+    ports = _list_all_serial_ports()
+    try:
+        requests.post(
+            f"{RCP_API}/admin/agent/ports_report",
+            json={"ports": ports},
+            headers=_auth_headers(),
+            timeout=HTTP_TIMEOUT,
+        )
+    except Exception:
+        pass
+
+
+def _autodetect_port(exclude: str | None = None) -> str | None:
+    """Find the first available serial port, skipping any port claimed by another agent."""
     import sys
     if sys.platform == "win32":
         try:
             import serial.tools.list_ports
-            ports = [p.device for p in serial.tools.list_ports.comports()]
-            if ports:
-                log.info("auto-detected Windows port: %s", ports[0])
-                return ports[0]
+            for p in serial.tools.list_ports.comports():
+                if exclude and p.device.upper() == exclude.upper():
+                    log.info("skipping %s (in use by meshtastic agent)", p.device)
+                    continue
+                log.info("auto-detected Windows port: %s", p.device)
+                return p.device
         except Exception:
             pass
         return None
     candidates = sorted(glob.glob("/dev/ttyUSB*")) + sorted(glob.glob("/dev/ttyACM*"))
-    return candidates[0] if candidates else None
+    for c in candidates:
+        if exclude and c == exclude:
+            continue
+        return c
+    return None
 
 
 def pick_port() -> str | None:
+    mesh_port = None
     try:
         r = requests.get(f"{RCP_API}/admin/radio_ports", headers=_auth_headers(), timeout=3)
         if r.status_code == 200:
-            assigned = r.json().get("ports", {}).get("meshcore", "").strip()
+            data = r.json().get("ports", {})
+            assigned  = data.get("meshcore",    "").strip()
+            mesh_port = data.get("meshtastic",  "").strip() or None
             if assigned:
                 if _port_valid_for_os(assigned):
                     return assigned
-                log.info("skipping API port %r (wrong OS format)", assigned)
+                # Port assigned from a different OS — wait for user to set correct port
+                log.info("waiting: API port %r is not valid on this OS. Set a port via the dashboard.", assigned)
+                return None
     except Exception:
         pass
     if PORT and _port_valid_for_os(PORT):
         return PORT
-    return _autodetect_port()
+    # No explicit assignment — auto-detect but skip whatever meshtastic is using
+    return _autodetect_port(exclude=mesh_port)
 
 
 def http_post(path: str, payload: dict) -> bool:
@@ -115,6 +158,15 @@ def http_get(path: str) -> dict | None:
         return r.json()
     except Exception:
         return None
+
+
+def http_delete(path: str) -> bool:
+    try:
+        r = requests.delete(f"{RCP_API}{path}", headers=_auth_headers(), timeout=HTTP_TIMEOUT)
+        return r.status_code == 200
+    except Exception as exc:
+        log.warning("DELETE %s exception: %r", path, exc)
+        return False
 
 
 def register_gateway(self_info: dict, port: str) -> None:
@@ -301,6 +353,152 @@ def ingest_chan_msg(payload: dict) -> None:
     log.info("chan[%d] from %s: %s", chan, str(src)[:12], text[:60])
 
 
+async def _push_mc_radio_config(mc, self_info: dict) -> None:
+    """Read Meshcore config and push to rcpCodex API."""
+    try:
+        config = {
+            "identity": {
+                "name":           self_info.get("name", ""),
+                "public_key":     self_info.get("public_key", ""),
+                "lat":            self_info.get("adv_lat"),
+                "lon":            self_info.get("adv_lon"),
+                "adv_loc_policy": self_info.get("adv_loc_policy", 0),
+                "adv_type":       self_info.get("adv_type", 1),
+            },
+            "radio": {
+                "freq":         self_info.get("radio_freq"),
+                "bw":           self_info.get("radio_bw"),
+                "sf":           self_info.get("radio_sf"),
+                "cr":           self_info.get("radio_cr"),
+                "tx_power":     self_info.get("tx_power"),
+                "max_tx_power": self_info.get("max_tx_power"),
+            },
+            "advanced": {
+                "multi_acks":           self_info.get("multi_acks", 0),
+                "manual_add_contacts":  self_info.get("manual_add_contacts", False),
+                "telemetry_mode_base":  self_info.get("telemetry_mode_base", 0),
+                "telemetry_mode_loc":   self_info.get("telemetry_mode_loc", 0),
+                "telemetry_mode_env":   self_info.get("telemetry_mode_env", 0),
+            },
+        }
+        try:
+            phm = await asyncio.wait_for(mc.commands.get_path_hash_mode(), timeout=5)
+            config["advanced"]["path_hash_mode"] = phm
+        except Exception:
+            pass
+        try:
+            tun = await asyncio.wait_for(mc.commands.get_tuning(), timeout=5)
+            if tun and not tun.type.name == "ERROR" and tun.payload:
+                config["advanced"]["rx_delay"] = tun.payload.get("rx_delay", 0)
+                config["advanced"]["airtime_factor"] = tun.payload.get("airtime_factor", 0)
+        except Exception:
+            pass
+        try:
+            cv = await asyncio.wait_for(mc.commands.get_custom_vars(), timeout=5)
+            if cv and hasattr(cv, "payload") and cv.payload:
+                config["cli_vars"] = dict(cv.payload)
+        except Exception:
+            pass
+        r = requests.post(
+            f"{RCP_API}/admin/radio_config/report",
+            json={"fabric": "meshcore", "config": config},
+            headers=_auth_headers(),
+            timeout=HTTP_TIMEOUT,
+        )
+        log.info("meshcore config push HTTP %d", r.status_code)
+    except Exception as e:
+        log.warning("meshcore config push error: %r", e)
+
+
+async def _apply_mc_radio_config(mc, config: dict, cur_info: dict) -> None:
+    """Apply a pending Meshcore config dict from the UI to the radio."""
+    identity = config.get("identity", {})
+    radio    = config.get("radio", {})
+    advanced = config.get("advanced", {})
+
+    if "name" in identity and identity["name"]:
+        try:
+            await asyncio.wait_for(mc.commands.set_name(str(identity["name"])), timeout=10)
+            log.info("mc name written: %s", identity["name"])
+        except Exception as e:
+            log.warning("mc set_name error: %r", e)
+
+    if "lat" in identity and "lon" in identity:
+        try:
+            await asyncio.wait_for(
+                mc.commands.set_coords(float(identity["lat"] or 0), float(identity["lon"] or 0)),
+                timeout=10
+            )
+            log.info("mc coords written")
+        except Exception as e:
+            log.warning("mc set_coords error: %r", e)
+
+    need_other = any(k in advanced for k in (
+        "multi_acks", "manual_add_contacts",
+        "telemetry_mode_base", "telemetry_mode_loc", "telemetry_mode_env"
+    )) or "adv_loc_policy" in identity
+    if need_other:
+        try:
+            infos = dict(cur_info)
+            if "adv_loc_policy" in identity:
+                infos["adv_loc_policy"] = int(identity["adv_loc_policy"])
+            for k in ("multi_acks", "telemetry_mode_base", "telemetry_mode_loc", "telemetry_mode_env"):
+                if k in advanced:
+                    infos[k] = int(advanced[k])
+            if "manual_add_contacts" in advanced:
+                infos["manual_add_contacts"] = bool(advanced["manual_add_contacts"])
+            await asyncio.wait_for(mc.commands.set_other_params_from_infos(infos), timeout=10)
+            log.info("mc other_params written")
+        except Exception as e:
+            log.warning("mc set_other_params error: %r", e)
+
+    if any(k in radio for k in ("freq", "bw", "sf", "cr", "repeat")):
+        try:
+            freq   = float(radio.get("freq")  or cur_info.get("radio_freq", 915.0))
+            bw     = float(radio.get("bw")    or cur_info.get("radio_bw", 250.0))
+            sf     = int(radio.get("sf")      or cur_info.get("radio_sf", 7))
+            cr     = int(radio.get("cr")      or cur_info.get("radio_cr", 5))
+            repeat = radio.get("repeat")
+            rval   = None if repeat is None else (1 if repeat else 0)
+            await asyncio.wait_for(mc.commands.set_radio(freq, bw, sf, cr, rval), timeout=10)
+            log.info("mc radio written: %.3fMHz bw=%.1f sf=%d cr=%d repeat=%s", freq, bw, sf, cr, rval)
+        except Exception as e:
+            log.warning("mc set_radio error: %r", e)
+
+    if "tx_power" in radio:
+        try:
+            await asyncio.wait_for(mc.commands.set_tx_power(int(radio["tx_power"])), timeout=10)
+            log.info("mc tx_power written: %d", radio["tx_power"])
+        except Exception as e:
+            log.warning("mc set_tx_power error: %r", e)
+
+    if "path_hash_mode" in advanced:
+        try:
+            await asyncio.wait_for(mc.commands.set_path_hash_mode(int(advanced["path_hash_mode"])), timeout=10)
+            log.info("mc path_hash_mode written: %d", advanced["path_hash_mode"])
+        except Exception as e:
+            log.warning("mc set_path_hash_mode error: %r", e)
+
+    # CLI config vars (loop.detect, txdelay, dutycycle, flood.max, etc.)
+    cli_vars = config.get("cli_vars", {})
+    for key, val in cli_vars.items():
+        if val is None:
+            continue
+        try:
+            await asyncio.wait_for(mc.commands.set_custom_var(str(key), str(val)), timeout=5)
+            log.info("mc cli_var %s = %s", key, val)
+        except Exception as e:
+            log.warning("mc set_custom_var %s error: %r", key, e)
+
+    await asyncio.sleep(1)
+    try:
+        res = await asyncio.wait_for(mc.commands.send_appstart(), timeout=10)
+        if res and hasattr(res, "payload") and res.payload:
+            await _push_mc_radio_config(mc, res.payload)
+    except Exception as e:
+        log.warning("mc re-read after apply failed: %r", e)
+
+
 async def run_agent(port: str) -> None:
     log.info("connecting to %s", port)
     cx = SerialConnection(port, BAUD_RATE)
@@ -321,6 +519,13 @@ async def run_agent(port: str) -> None:
     else:
         log.warning("no SELF_INFO received — proceeding without gateway registration")
 
+    # Push initial radio config and report available ports
+    try:
+        await _push_mc_radio_config(mc, self_info)
+    except Exception as e:
+        log.warning("initial mc config push error: %r", e)
+    _report_available_ports()
+
     # Subscribe to inbound messages
     mc.subscribe(EventType.CONTACT_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_dm(mc, evt.payload)))
     mc.subscribe(EventType.CHANNEL_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_chan_msg(evt.payload)))
@@ -335,7 +540,11 @@ async def run_agent(port: str) -> None:
     log.info("starting main loop")
 
     dir_last = tel_last = hb_last = port_check_last = 0.0
+    cfg_push_last = cfg_poll_last = ports_report_last = 0.0
     HEARTBEAT_EVERY = 30.0
+    MC_CFG_PUSH_EVERY = 120.0
+    MC_CFG_POLL_EVERY = 10.0
+    PORTS_EVERY = 30.0
 
     while True:
         now = time.time()
@@ -356,6 +565,28 @@ async def run_agent(port: str) -> None:
             log.info("heartbeat -> %s", "ok" if ok else "FAILED")
             hb_last = now
 
+        if now - ports_report_last >= PORTS_EVERY:
+            _report_available_ports()
+            ports_report_last = now
+
+        if now - cfg_push_last >= MC_CFG_PUSH_EVERY:
+            try:
+                await _push_mc_radio_config(mc, mc.self_info or self_info)
+            except Exception as e:
+                log.warning("mc cfg push error: %r", e)
+            cfg_push_last = now
+
+        if now - cfg_poll_last >= MC_CFG_POLL_EVERY:
+            cfg_poll_last = now
+            try:
+                r = http_get("/admin/radio_config/meshcore/pending")
+                if r and r.get("pending"):
+                    log.info("applying pending meshcore config...")
+                    await _apply_mc_radio_config(mc, r["config"], mc.self_info or self_info)
+                    http_delete("/admin/radio_config/meshcore/pending")
+            except Exception as e:
+                log.warning("mc cfg poll error: %r", e)
+
         # Reconnect if port assignment changed
         if now - port_check_last >= 30.0:
             expected = pick_port()
@@ -374,10 +605,16 @@ async def run_agent(port: str) -> None:
 
 
 async def main() -> None:
+    last_ports_report_idle = 0.0
     while True:
         port = pick_port()
         if not port:
             log.warning("no serial port found — retry in %ss", RECONNECT_SEC)
+            # Report available ports while idle so user can assign one via the dashboard
+            now_idle = time.time()
+            if now_idle - last_ports_report_idle >= 30.0:
+                _report_available_ports()
+                last_ports_report_idle = now_idle
             await asyncio.sleep(RECONNECT_SEC)
             continue
 

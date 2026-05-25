@@ -6,9 +6,9 @@ Place rcp_agent.env in the same directory and fill in your values:
 
   RCP_API=https://yourslug.rcp.remappedprotocol.org
   RCP_AGENT_KEY=rcp_xxxxxxxxxxxxxxxx
-  RCP_MESH_PORT=COM3        # Meshtastic port. Windows: COM3 / Mac: /dev/cu.usbmodem... / Linux: /dev/ttyACM0
-                            # Leave blank to auto-detect (Linux/Mac only)
-  RCP_MC_PORT=COM4          # Meshcore port. Leave blank to skip Meshcore.
+  # Port assignments are optional — leave blank and set them via the dashboard instead.
+  # RCP_MESH_PORT=COM3      # Meshtastic port. Windows: COM3 / Mac: /dev/cu.usbmodem... / Linux: /dev/ttyACM0
+  # RCP_MC_PORT=COM4        # Meshcore port. Windows: COM4 / Mac: /dev/cu.usbmodem... / Linux: /dev/ttyUSB0
 
 Then run:  python rcpAgent.py
 
@@ -68,13 +68,10 @@ if __name__ == "__main__":
     threads.append(mesh_t)
     print("[rcpAgent] Meshtastic agent started", flush=True)
 
-    if os.environ.get("RCP_MC_PORT", "").strip():
-        mc_t = threading.Thread(target=_run_meshcore, daemon=True, name="meshcore")
-        mc_t.start()
-        threads.append(mc_t)
-        print("[rcpAgent] Meshcore agent started", flush=True)
-    else:
-        print("[rcpAgent] Meshcore skipped (RCP_MC_PORT not set)", flush=True)
+    mc_t = threading.Thread(target=_run_meshcore, daemon=True, name="meshcore")
+    mc_t.start()
+    threads.append(mc_t)
+    print("[rcpAgent] Meshcore agent started", flush=True)
 
     try:
         while True:

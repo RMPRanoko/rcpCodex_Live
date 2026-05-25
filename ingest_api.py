@@ -632,9 +632,16 @@ def health_all():
             snap = get_radio_health_snapshot(keyring_store.db, f)
         except Exception:
             continue
-        # Always include meshtastic (primary fabric); include others only if active
-        if f == "meshtastic" or _agent_heartbeats.get(f) or snap["radio"].get("last_packet_ts"):
+        # Include fabric if agent is alive or has recent data
+        if _agent_heartbeats.get(f) or snap["radio"].get("last_packet_ts"):
             radios.append({"fabric": f, **snap})
+    # Ensure at least one entry so the health card always renders
+    if not radios:
+        try:
+            snap = get_radio_health_snapshot(keyring_store.db, "meshtastic")
+            radios.append({"fabric": "meshtastic", **snap})
+        except Exception:
+            pass
     return {"ok": True, "time": now, "kam_count": keyring_store.count(), "radios": radios}
 
 from fastapi.responses import StreamingResponse
@@ -2653,7 +2660,7 @@ def get_radio_ports():
                     ports["meshtastic"] = line.split("=", 1)[1].strip()
     except FileNotFoundError:
         pass
-    return {"ok": True, "ports": ports}
+    return {"ok": True, "ports": ports, "available_ports": _detected_ports}
 
 
 @app.post("/admin/radio_ports")
@@ -2681,6 +2688,16 @@ def set_radio_ports(payload: dict = Body(...)):
         f.writelines(out)
     return {"ok": True}
 
+
+# ── Detected serial ports (reported by agents) ────────────────────────────────
+
+_detected_ports: list = []  # [{port, desc}, ...] — last report from any agent
+
+@app.post("/admin/agent/ports_report")
+def agent_ports_report(payload: dict = Body(...)):
+    global _detected_ports
+    _detected_ports = payload.get("ports", [])
+    return {"ok": True}
 
 # ── Radio Config (Meshtastic / Meshcore) ──────────────────────────────────────
 
