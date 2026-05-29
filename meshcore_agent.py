@@ -127,9 +127,8 @@ def pick_port() -> str | None:
             if assigned:
                 if _port_valid_for_os(assigned):
                     return assigned
-                # Port assigned from a different OS — wait for user to set correct port
-                log.info("waiting: API port %r is not valid on this OS. Set a port via the dashboard.", assigned)
-                return None
+                # API has a path for a different OS — fall through to env var / autodetect
+                log.info("API port %r not valid on this OS — using env var or autodetect.", assigned)
     except Exception:
         pass
     if PORT and _port_valid_for_os(PORT):
@@ -274,32 +273,34 @@ async def poll_tx(mc: MeshCore) -> None:
     selector = job.get("selector") or ""
     text    = job.get("text") or ""
 
+    meta = {}
+    try:
+        meta = json.loads(job.get("meta_json") or "{}")
+    except Exception:
+        pass
+
     success = False
     try:
-        if selector.startswith("dest:"):
-            # Direct message to a contact identified by key prefix
+        if meta.get("login") and selector.startswith("dest:"):
+            # Room server login
             dest_key = selector[5:]
             contact  = mc.get_contact_by_key_prefix(dest_key) or mc.get_contact_by_key_prefix(dest_key[:6])
             if contact:
-                await asyncio.wait_for(
-                    asyncio.get_event_loop().run_in_executor(
-                        None,
-                        lambda: mc.commands.messaging.send_msg(contact, text),
-                    ),
-                    timeout=15,
-                )
+                await asyncio.wait_for(mc.commands.send_login(contact, text), timeout=15)
+                log.info("TX job %d: room login sent to %s", job_id, dest_key[:8])
+                success = True
+            else:
+                log.warning("TX job %d: room contact not found for %s", job_id, dest_key)
+        elif selector.startswith("dest:"):
+            dest_key = selector[5:]
+            contact  = mc.get_contact_by_key_prefix(dest_key) or mc.get_contact_by_key_prefix(dest_key[:6])
+            if contact:
+                await asyncio.wait_for(mc.commands.send_msg(contact, text), timeout=15)
                 success = True
             else:
                 log.warning("TX job %d: contact not found for selector %s", job_id, selector)
         else:
-            # Broadcast on default channel
-            await asyncio.wait_for(
-                asyncio.get_event_loop().run_in_executor(
-                    None,
-                    lambda: mc.commands.messaging.send_chan_msg(CHANNEL, text),
-                ),
-                timeout=15,
-            )
+            await asyncio.wait_for(mc.commands.send_chan_msg(CHANNEL, text), timeout=15)
             success = True
     except Exception as exc:
         log.warning("TX job %d send error: %r", job_id, exc)
@@ -526,9 +527,38 @@ async def run_agent(port: str) -> None:
         log.warning("initial mc config push error: %r", e)
     _report_available_ports()
 
-    # Subscribe to inbound messages
+    # Subscribe to inbound messages and adverts
     mc.subscribe(EventType.CONTACT_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_dm(mc, evt.payload)))
     mc.subscribe(EventType.CHANNEL_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_chan_msg(evt.payload)))
+
+    def _on_advert(evt):
+        try:
+            p = evt.payload if evt else {}
+            pubkey = p.get("public_key", b"")
+            if isinstance(pubkey, (bytes, bytearray)):
+                pubkey = pubkey.hex()
+            name = p.get("adv_name") or p.get("name") or pubkey[:8] or "unknown"
+            http_post("/admin/ingest_message", {
+                "fabric": "meshcore",
+                "room_id": MC_ROOM_ID,
+                "src": pubkey,
+                "kind": "advert",
+                "text": name,
+                "meta": {
+                    "adv_type": p.get("adv_type"),
+                    "freq": p.get("radio_freq"),
+                    "tx_power": p.get("tx_power"),
+                    "lat": p.get("adv_lat"),
+                    "lon": p.get("adv_lon"),
+                },
+            })
+        except Exception as exc:
+            log.debug("advert ingest error: %r", exc)
+
+    try:
+        mc.subscribe(EventType.ADVERTISEMENT, _on_advert)
+    except Exception:
+        pass  # older meshcore-py may not have this event
 
     # Fetch initial contacts
     try:
@@ -587,6 +617,16 @@ async def run_agent(port: str) -> None:
             except Exception as e:
                 log.warning("mc cfg poll error: %r", e)
 
+            # Check for pending one-shot actions (send_advert, etc.)
+            try:
+                pa = http_get("/admin/mc/pending")
+                if pa and pa.get("actions"):
+                    if pa["actions"].get("send_advert"):
+                        await asyncio.wait_for(mc.commands.send_advert(flood=True), timeout=10)
+                        log.info("network advert sent")
+            except Exception as exc:
+                log.debug("mc pending actions error: %r", exc)
+
         # Reconnect if port assignment changed
         if now - port_check_last >= 30.0:
             expected = pick_port()
@@ -617,6 +657,14 @@ async def main() -> None:
                 last_ports_report_idle = now_idle
             await asyncio.sleep(RECONNECT_SEC)
             continue
+
+        # Claim the port in the API so other agents exclude it from autodetect
+        try:
+            requests.post(f"{RCP_API}/admin/radio_ports",
+                          json={"meshcore": port},
+                          headers=_auth_headers(), timeout=3)
+        except Exception:
+            pass
 
         try:
             await run_agent(port)

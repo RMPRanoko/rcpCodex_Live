@@ -120,10 +120,8 @@ def pick_port() -> str | None:
             if assigned:
                 if _port_valid_for_os(assigned):
                     return assigned
-                # Port was assigned from a different OS — don't fall through to auto-detect;
-                # wait for user to set a correct port via the dashboard.
-                print(f"[MESH] Waiting: API port {assigned!r} is a {('Linux' if assigned.startswith('/dev/') else 'Windows')} path, not valid on this OS. Set a port via the dashboard.", flush=True)
-                return None
+                # API has a path for a different OS — fall through to env var / autodetect
+                print(f"[MESH] API port {assigned!r} not valid on this OS — using env var or autodetect.", flush=True)
     except Exception:
         pass
     if PORT and _port_valid_for_os(PORT):
@@ -667,6 +665,14 @@ def main():
                 last_ports_report_idle = now_idle
             time.sleep(POLL_RECONNECT_SEC)
             continue
+
+        # Claim the port in the API so other agents exclude it from autodetect
+        try:
+            requests.post(f"{RCP_API}/admin/radio_ports",
+                          json={"meshtastic": port},
+                          headers=_auth_headers(), timeout=3)
+        except Exception:
+            pass
 
         print(f"[MESH] Connecting to {port} ...", flush=True)
         iface = None

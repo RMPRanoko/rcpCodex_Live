@@ -557,25 +557,48 @@ def get_radio_health_snapshot(db, fabric: str = "meshtastic"):
         network["online"] = False
         network["status"] = transport_status.title() if transport_status else "No telemetry"
 
-    # Meshcore-specific extras sourced from transport meta (self_info fields)
+    # Meshcore-specific extras — read from radio_config table (pushed by agent on connect)
     if fabric_lc == "meshcore":
-        freq_hz = transport_meta.get("freq")
-        bw_hz   = transport_meta.get("bw")
-        sf      = transport_meta.get("sf")
-        cr      = transport_meta.get("radio_cr")
-        txpow   = transport_meta.get("tx_power")
-
         def _to_mhz(hz):
             try:
                 return round(float(hz) / 1e6, 4)
             except Exception:
                 return None
 
-        radio["radio_freq_mhz"]       = _to_mhz(freq_hz)
-        radio["radio_bw_hz"]          = int(bw_hz)   if bw_hz   is not None else None
-        radio["radio_sf"]             = int(sf)       if sf       is not None else None
-        radio["radio_cr"]             = int(cr)       if cr       is not None else None
-        radio["radio_tx_power_dbm"]   = int(txpow)   if txpow   is not None else None
+        # Pull from radio_config table first (most reliable — agent pushes on connect)
+        rc_row = db.execute(
+            "SELECT config_json FROM radio_config WHERE fabric=?", ("meshcore",)
+        ).fetchone()
+        rc = {}
+        if rc_row:
+            try:
+                rc = json.loads(rc_row[0] or "{}")
+            except Exception:
+                rc = {}
+
+        identity = rc.get("identity", {})
+        radio_cfg = rc.get("radio", {})
+
+        # Prefer radio_config values; fall back to transport meta for older agents
+        # Units from Meshcore self_info: freq=MHz, bw=kHz, sf/cr=integers, tx_power=dBm
+        freq_mhz = radio_cfg.get("freq") or transport_meta.get("freq")
+        bw_khz   = radio_cfg.get("bw")   or transport_meta.get("bw")
+        sf       = radio_cfg.get("sf")   or transport_meta.get("sf")
+        cr       = radio_cfg.get("cr")   or transport_meta.get("radio_cr")
+        txpow    = radio_cfg.get("tx_power") or transport_meta.get("tx_power")
+
+        def _safe_float(v):
+            try: return float(v)
+            except Exception: return None
+        def _safe_int(v):
+            try: return int(float(v))
+            except Exception: return None
+
+        radio["radio_freq_mhz"]     = round(_safe_float(freq_mhz), 4) if freq_mhz is not None else None
+        radio["radio_bw_hz"]        = int(_safe_float(bw_khz) * 1000) if bw_khz is not None else None
+        radio["radio_sf"]           = _safe_int(sf)
+        radio["radio_cr"]           = _safe_int(cr)
+        radio["radio_tx_power_dbm"] = _safe_int(txpow)
 
         cnt_row = db.execute(
             "SELECT COUNT(*) FROM rcp_mesh_node WHERE lower(fabric)=?",
@@ -1569,6 +1592,75 @@ def tx_ack(job_id: int, body: TxAckIn):
 
     return {"ok": True}
 
+
+# ── Meshcore-specific action endpoints ─────────────────────────────────────
+
+_mc_pending: dict = {}  # flags polled by meshcore_agent
+
+
+@app.post("/admin/mc/send_advert")
+def mc_send_advert():
+    """Queue a flooded network advert from the Meshcore radio."""
+    _mc_pending["send_advert"] = True
+    return {"ok": True}
+
+
+@app.get("/admin/mc/pending")
+def mc_pending():
+    """Meshcore agent polls this to pick up pending actions."""
+    actions = dict(_mc_pending)
+    _mc_pending.clear()
+    return {"ok": True, "actions": actions}
+
+
+@app.post("/admin/mc/room_join")
+def mc_room_join(payload: dict = Body(...)):
+    """Queue a room-server login TX job."""
+    contact_key = str(payload.get("contact_key", "")).strip()
+    password = str(payload.get("password", "hello")).strip()
+    if not contact_key:
+        return JSONResponse({"ok": False, "error": "contact_key required"}, status_code=400)
+    now = _now()
+    import json as _json
+    with DB_WRITE_LOCK:
+        keyring_store.db.execute("""
+            INSERT INTO rcp_tx_job(created_ts, fabric, selector, body, meta_json, status)
+            VALUES(?, 'meshcore', ?, ?, ?, 'queued')
+        """, (now, f"dest:{contact_key}", password,
+              _json.dumps({"login": True})))
+        keyring_store.db.commit()
+    return {"ok": True}
+
+
+@app.get("/admin/mc/adverts")
+def mc_adverts(limit: int = 50):
+    """Return recent Meshcore advert events stored as kind='advert' messages."""
+    limit = max(1, min(int(limit), 200))
+    rows = keyring_store.db.execute("""
+        SELECT msg_id, room_id, src, ts, body, meta_json
+        FROM rcp_message
+        WHERE fabric='meshcore' AND kind='advert'
+        ORDER BY ts DESC
+        LIMIT ?
+    """, (limit,)).fetchall()
+    items = []
+    for msg_id, room_id, src, ts, body, meta_json in rows:
+        try:
+            meta = json.loads(meta_json or "{}")
+        except Exception:
+            meta = {}
+        items.append({
+            "msg_id": msg_id,
+            "src": src,
+            "ts": ts,
+            "name": body,
+            "adv_type": meta.get("adv_type"),
+            "freq": meta.get("freq"),
+            "tx_power": meta.get("tx_power"),
+        })
+    return {"ok": True, "items": items}
+
+
 class TransportIn(BaseModel):
     transport: str
     status: str
@@ -1913,11 +2005,46 @@ def rcp_nodes(limit: int = 200):
                 mesh_short_name = mn[0] or mesh_short_name
                 mesh_long_name = mn[1] or mesh_long_name
 
+        # Overlay TAM-derived trust status so synced trust from relay is visible
+        tam_status = "UNKNOWN"
+        tam_score = 0
+        try:
+            tam_rows = tam_store.list_active_for_subject(node_id, now_epoch=nowi, limit=100)
+            vouch_sum = 0
+            warn_sum = 0
+            warn_sids: set = set()
+            seen_revoke: dict = {}
+            seen_vouch: dict = {}
+            for ts_r, _exp, _sc, ct_r, sid_r, cnf_r, _svc in tam_rows:
+                sid_h = sid_r.hex() if isinstance(sid_r, (bytes, bytearray)) else str(sid_r)
+                if int(ct_r) == 0:  # VOUCH
+                    if ts_r > seen_vouch.get(sid_h, (-1, 0))[0]:
+                        seen_vouch[sid_h] = (ts_r, cnf_r)
+                elif int(ct_r) == 4:  # REVOKE
+                    seen_revoke[sid_h] = max(seen_revoke.get(sid_h, -1), ts_r)
+                elif int(ct_r) == 5:  # WARN
+                    warn_sum += int(cnf_r)
+                    warn_sids.add(sid_h)
+            for sid_h, (vts, vcnf) in seen_vouch.items():
+                if vts > seen_revoke.get(sid_h, -1):
+                    vouch_sum += int(vcnf)
+            if warn_sum >= 50 and len(warn_sids) >= 2:
+                tam_status = "FLAGGED"
+            elif vouch_sum >= 100:
+                tam_status = "TRUSTED"
+            elif vouch_sum >= 50:
+                tam_status = "NEUTRAL"
+            tam_score = vouch_sum
+        except Exception:
+            pass
+
         items.append({
             "node_id": node_id.hex(),
             "last_seen_ts": int(last_seen_ts) if last_seen_ts is not None else None,
             "state": last_state,
             "trust_tier": trust_tier,
+            "tam_status": tam_status,
+            "tam_score": tam_score,
             "owner_type": owner_type,
             "pinned": int(pinned),
             "updated_ts": int(updated_ts),
@@ -3198,6 +3325,22 @@ def _sync_from_relay(relay_url: str, since: int = 0) -> tuple[int, str]:
     except Exception as e:
         return 0, str(e)
 
+    # Pull KAMs first so TAM signatures can be verified
+    try:
+        kr = _requests.get(
+            relay_url.rstrip("/") + "/relay/kams",
+            headers=hdrs, timeout=10,
+        )
+        if kr.status_code == 200:
+            for kitem in kr.json().get("items", []):
+                try:
+                    kblob = base64.b64decode(kitem["blob_b64"])
+                    ok, _reason, _kid = keyring_store.ingest_kam_bytes(kblob)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
     stored = 0
     for item in data.get("items", []):
         try:
@@ -3228,6 +3371,11 @@ def federation_sync():
     _fed_status["last_sync_ts"] = nowi
     _fed_status["last_error"] = err
     _fed_status["ok"] = not bool(err)
+    # Notify connected dashboards so they auto-refresh trust data
+    try:
+        event_queue.put_nowait({"type": "federation_sync", "stored": count, "ts": nowi})
+    except Exception:
+        pass
     return {"ok": True, "stored": count, "error": err, "now": nowi}
 
 
@@ -3282,6 +3430,10 @@ async def _federation_sync_loop():
             _fed_status["last_sync_ts"] = nowi
             _fed_status["last_error"] = err
             _fed_status["ok"] = not bool(err)
+            try:
+                event_queue.put_nowait({"type": "federation_sync", "stored": count, "ts": nowi})
+            except Exception:
+                pass
 
 
 def _push_sightings(relay_url: str, api_key: str) -> None:

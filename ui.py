@@ -116,6 +116,7 @@ UI_HTML = r"""<!doctype html>
   <nav id="main-tabs" style="display:flex; gap:2px; margin:10px 0 0 0; border-bottom:2px solid #eee; padding-bottom:0; flex-wrap:wrap;">
     <button class="main-tab active" data-tab="dashboard">Dashboard</button>
     <button class="main-tab" data-tab="mesh">Mesh</button>
+    <button class="main-tab" data-tab="mc-chat">MC Chat</button>
     <button class="main-tab" data-tab="rooms">Rooms</button>
     <button class="main-tab" data-tab="flash">⚡ Flash</button>
     <button class="main-tab" data-tab="radio">⚙ Radio</button>
@@ -341,6 +342,58 @@ UI_HTML = r"""<!doctype html>
 </div>
 
 <!-- ── ROOMS ─────────────────────────────────────── -->
+<div class="main-panel" id="panel-mc-chat" style="display:none; margin-top:12px;">
+
+  <!-- ── Room Servers ─────────────────────────────── -->
+  <div class="card" style="margin-bottom:12px;">
+    <div class="card-title" style="display:flex; align-items:center; gap:10px;">
+      Room Servers
+      <span class="muted" style="font-size:11px; font-weight:normal;">adv_type=3 · auto-discovered via adverts</span>
+      <button class="btn" style="margin-left:auto; font-size:11px;" onclick="mcSendAdvert()">📡 Send Advert</button>
+    </div>
+    <div id="mc-room-servers" style="margin-top:8px;">
+      <span class="muted" style="font-size:12px;">No room servers discovered yet. Send an advert to announce yourself, then wait for responses.</span>
+    </div>
+  </div>
+
+  <!-- ── Advert Feed ───────────────────────────────── -->
+  <div class="card" style="margin-bottom:12px;">
+    <div class="card-title">
+      Network Discovery
+      <span class="muted" style="font-size:11px; font-weight:normal; margin-left:8px;">recent adverts from nearby nodes</span>
+    </div>
+    <div id="mc-advert-feed" style="margin-top:8px; max-height:260px; overflow-y:auto;">
+      <span class="muted" style="font-size:12px;">No adverts received yet.</span>
+    </div>
+  </div>
+
+  <!-- ── Direct Messages ──────────────────────────── -->
+  <div class="card">
+    <div class="card-title">
+      Direct Messages
+      <button class="btn" style="margin-left:auto; font-size:11px;" onclick="mcOpenNewDM()">+ New DM</button>
+    </div>
+    <div id="mc-dm-list" style="margin-top:8px;">
+      <span class="muted" style="font-size:12px;">No DM conversations yet.</span>
+    </div>
+  </div>
+
+  <!-- Room join modal -->
+  <div id="mc-join-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:2000; align-items:center; justify-content:center;">
+    <div style="background:#1a1a2e; border:1px solid #333; border-radius:12px; padding:24px; min-width:320px; max-width:440px;">
+      <h3 style="margin:0 0 12px; color:#e0e0e0;">Join Room Server</h3>
+      <p id="mc-join-name" style="color:#aaa; font-size:13px; margin:0 0 12px;"></p>
+      <label style="font-size:12px; color:#888;">Password</label>
+      <input id="mc-join-pw" value="hello" style="display:block; width:100%; margin:4px 0 16px; padding:8px; background:#0d0d1a; border:1px solid #444; border-radius:6px; color:#e0e0e0; font-size:13px; box-sizing:border-box;" />
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="btn" onclick="mcJoinCancel()">Cancel</button>
+        <button class="btn" style="background:#1a4a2a; color:#7fff7f;" onclick="mcJoinConfirm()">Connect →</button>
+      </div>
+    </div>
+  </div>
+
+</div><!-- /panel-mc-chat -->
+
 <div class="main-panel" id="panel-rooms" style="display:none; margin-top:12px;">
   <div class="card">
 <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
@@ -1820,6 +1873,7 @@ async function loadAll() {
     refreshObservedGraph(),
     refreshRooms(),
     refreshObservedStats(),
+    refreshMcChat(),
   ]);
 
   const pinned = getHashNode();
@@ -1858,6 +1912,9 @@ function startAutoRefresh() {
       // Rooms
       if (typeof refreshRooms === "function") await refreshRooms();
       if (ROOM_SELECTED && Date.now() > PAUSE_AUTO_UNTIL) await openRoom(ROOM_SELECTED);
+
+      // MC Chat
+      if (typeof refreshMcChat === "function") await refreshMcChat();
 
       // If a node is selected, refresh its details + mesh map (only if not paused)
       if (SELECTED_NODE && Date.now() > PAUSE_AUTO_UNTIL) {
@@ -2213,7 +2270,17 @@ function isTrustedNode(n) {
       ""
     ).toLowerCase();
 
-  return tier === "trusted" || tier === "high" || tier === "operator";
+  // Also honour TAM-derived trust synced from relay
+  const tamStatus = String(n?.tam_status ?? "").toUpperCase();
+  return tier === "trusted" || tier === "high" || tier === "operator" || tamStatus === "TRUSTED";
+}
+
+function tamBadge(n) {
+  const s = String(n?.tam_status ?? "UNKNOWN").toUpperCase();
+  if (s === "TRUSTED")  return `<span class="badge" style="background:#1a4731;color:#4ade80;font-size:10px;">✓ TRUSTED</span>`;
+  if (s === "FLAGGED")  return `<span class="badge" style="background:#4a1a1a;color:#f87171;font-size:10px;">⚠ FLAGGED</span>`;
+  if (s === "NEUTRAL")  return `<span class="badge" style="background:#2a3a1a;color:#a3e635;font-size:10px;">~ NEUTRAL</span>`;
+  return "";
 }
 
 function isGatewayNode(n) {
@@ -2478,7 +2545,7 @@ function renderRcpNodes() {
   const tr = document.createElement("tr");
   tr.innerHTML = `
     <td class="mono link" data-node="${n.node_id}" title="${n.node_id}">${short(n.node_id)}</td>
-    <td>${esc(friendly)}</td>
+    <td>${esc(friendly)} ${tamBadge(n)}</td>
     <td><span class="pill ${esc((n.state || "UNKNOWN").toUpperCase())}">${esc(n.state || "unknown")}</span></td>
     <td>${transportBadges(n.transports)}</td>
     <td>${n.last_seen_ts ? tsToLocal(n.last_seen_ts) : "—"}</td>
@@ -2696,6 +2763,150 @@ async function refreshRooms() {
   const data = await fetch(API + "/rooms").then(r => r.json());
   ROOMS = data.items || [];
   renderRooms();
+}
+
+// ── MC Chat Tab ──────────────────────────────────────────────────────────────
+
+let _mcJoinKey = "";
+
+async function refreshMcChat() {
+  await Promise.allSettled([refreshMcAdverts(), refreshMcDMs()]);
+}
+
+async function refreshMcAdverts() {
+  try {
+    const d = await fetch(API + "/admin/mc/adverts?limit=50").then(r => r.json());
+    if (!d.ok) return;
+    renderMcAdverts(d.items || []);
+    renderMcRoomServers(d.items || []);
+  } catch(e) {}
+}
+
+function renderMcRoomServers(adverts) {
+  const host = document.getElementById("mc-room-servers");
+  if (!host) return;
+  const rooms = adverts.filter(a => Number(a.adv_type) === 3);
+  if (!rooms.length) {
+    host.innerHTML = `<span class="muted" style="font-size:12px;">No room servers discovered yet. Send an advert to announce yourself, then wait for responses.</span>`;
+    return;
+  }
+  host.innerHTML = rooms.map(r => {
+    const name = esc(r.name || r.src?.slice(0,8) || "Room Server");
+    const ago_ = r.ts ? ago(r.ts, Math.floor(Date.now()/1000)) : "?";
+    const freq = r.freq ? `${Number(r.freq).toFixed(3)} MHz` : "";
+    return `<div style="display:flex; align-items:center; gap:12px; padding:8px 0; border-bottom:1px solid #222;">
+      <div style="flex:1;">
+        <span style="font-weight:600; color:#7fff7f;">${name}</span>
+        <span class="badge" style="background:#1a3a1a; color:#7fff7f; font-size:10px; margin-left:6px;">Room Server</span>
+        <span class="muted" style="font-size:11px; margin-left:8px;">${freq} · ${ago_} ago</span>
+        <div style="font-size:10px; color:#666; margin-top:2px;">Default guest password: <code>hello</code> · admin: <code>password</code></div>
+      </div>
+      <button class="btn" style="font-size:11px; background:#1a3a2a; color:#7fff7f;"
+        onclick="mcJoinRoom('${esc(r.src||'')}','${name}')">Join →</button>
+    </div>`;
+  }).join("");
+}
+
+function renderMcAdverts(adverts) {
+  const host = document.getElementById("mc-advert-feed");
+  if (!host) return;
+  if (!adverts.length) {
+    host.innerHTML = `<span class="muted" style="font-size:12px;">No adverts received yet.</span>`;
+    return;
+  }
+  const _ADV_LABELS = ["NONE","CLIENT","REPEATER","ROOM SERVER","SENSOR"];
+  host.innerHTML = adverts.map(a => {
+    const name   = esc(a.name || a.src?.slice(0,8) || "?");
+    const type   = _ADV_LABELS[Number(a.adv_type)] || "UNKNOWN";
+    const freq   = a.freq   ? `${Number(a.freq).toFixed(3)} MHz` : "";
+    const pwr    = a.tx_power != null ? `${a.tx_power} dBm` : "";
+    const ago_   = a.ts ? ago(a.ts, Math.floor(Date.now()/1000)) : "?";
+    const isRoom = Number(a.adv_type) === 3;
+    const color  = isRoom ? "#7fff7f" : "#60a5fa";
+    return `<div style="display:flex; gap:10px; align-items:center; padding:5px 0; border-bottom:1px solid #1a1a2a;">
+      <span style="font-weight:600; color:${color}; min-width:100px;">${name}</span>
+      <span class="badge" style="font-size:10px;">${type}</span>
+      <span class="muted" style="font-size:11px;">${freq}</span>
+      <span class="muted" style="font-size:11px;">${pwr}</span>
+      <span class="muted" style="font-size:11px; margin-left:auto;">${ago_} ago</span>
+    </div>`;
+  }).join("");
+}
+
+async function refreshMcDMs() {
+  try {
+    const d = await fetch(API + "/rooms").then(r => r.json());
+    const dmRooms = (d.items || []).filter(r => r.room_id?.startsWith("dm_mc_"));
+    renderMcDMs(dmRooms);
+  } catch(e) {}
+}
+
+function renderMcDMs(rooms) {
+  const host = document.getElementById("mc-dm-list");
+  if (!host) return;
+  if (!rooms.length) {
+    host.innerHTML = `<span class="muted" style="font-size:12px;">No DM conversations yet.</span>`;
+    return;
+  }
+  host.innerHTML = rooms.map(r => {
+    const name = esc(r.name || r.room_id?.replace("dm_mc_","") || r.room_id);
+    return `<div style="display:flex; align-items:center; padding:6px 0; border-bottom:1px solid #222; cursor:pointer;"
+      onclick="openDmRoom('${esc(r.room_id)}')">
+      <span style="flex:1; color:#e0e0e0;">${name}</span>
+      <span class="muted" style="font-size:11px;">→ Open</span>
+    </div>`;
+  }).join("");
+}
+
+function openDmRoom(roomId) {
+  document.querySelector(".main-tab[data-tab='rooms']")?.click();
+  setTimeout(() => openRoom(roomId), 100);
+}
+
+async function mcSendAdvert() {
+  try {
+    await fetch(API + "/admin/mc/send_advert", {method: "POST"});
+    const btn = event.target;
+    const orig = btn.textContent;
+    btn.textContent = "✓ Queued";
+    setTimeout(() => { btn.textContent = orig; }, 2000);
+  } catch(e) {}
+}
+
+function mcJoinRoom(contactKey, name) {
+  _mcJoinKey = contactKey;
+  document.getElementById("mc-join-name").textContent = `Connect to: ${name}`;
+  document.getElementById("mc-join-pw").value = "hello";
+  const modal = document.getElementById("mc-join-modal");
+  modal.style.display = "flex";
+}
+
+function mcJoinCancel() {
+  document.getElementById("mc-join-modal").style.display = "none";
+}
+
+async function mcJoinConfirm() {
+  const pw = document.getElementById("mc-join-pw").value.trim() || "hello";
+  document.getElementById("mc-join-modal").style.display = "none";
+  try {
+    await fetch(API + "/admin/mc/room_join", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({contact_key: _mcJoinKey, password: pw}),
+    });
+  } catch(e) {}
+}
+
+function mcOpenNewDM() {
+  // Show Meshcore contacts for DM target selection
+  const nodes = (typeof MESH_NODES !== "undefined" ? MESH_NODES : [])
+    .filter(n => (n.fabric || "").toLowerCase() === "meshcore");
+  if (!nodes.length) {
+    alert("No Meshcore contacts found yet. Wait for the agent to push contacts.");
+    return;
+  }
+  const picked = nodes[0]; // Simple: open DM with first contact; ideally a modal picker
+  openDmForFabric("meshcore", picked);
 }
 
 function renderRooms() {
@@ -3430,6 +3641,16 @@ function startEvents() {
         const pinned = getHashNode();
         if (pinned) openNode(pinned);
       }
+      if (evt.type === "federation_sync") {
+        await refreshRcpNodes();
+        await refreshSubjects();
+        await refreshGraph();
+        const stored = evt.stored || 0;
+        if (stored > 0) {
+          document.getElementById("status").textContent =
+            `Federation synced — ${stored} trust record${stored !== 1 ? "s" : ""} received`;
+        }
+      }
     } catch {}
   };
 }
@@ -3793,6 +4014,10 @@ document.getElementById("rp_save_btn")?.addEventListener("click", async () => {
   const status = document.getElementById("rp_status");
   const mc   = document.getElementById("rp_meshcore").value.trim();
   const mesh = document.getElementById("rp_meshtastic").value.trim();
+  if (mc && mesh && mc.toUpperCase() === mesh.toUpperCase()) {
+    status.textContent = "⚠️ Meshtastic and Meshcore cannot share the same port — clear one first.";
+    return;
+  }
   status.textContent = "Saving…";
   try {
     const d = await fetch(API + "/admin/radio_ports", {
