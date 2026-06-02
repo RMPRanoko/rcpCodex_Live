@@ -27,6 +27,7 @@ if os.path.exists(_env_file):
 # ── Thread-safe queues — agents put items here; GUI reads on main thread only
 _log_queue: queue.Queue = queue.Queue(maxsize=2000)
 _status: dict = {"mesh": "waiting", "mc": "waiting"}
+_last_hb: dict = {"mesh": 0.0, "mc": 0.0}  # last heartbeat timestamp per fabric
 
 
 # ── Stdout/stderr redirect — queues text, never touches tkinter directly
@@ -73,6 +74,8 @@ def _install_redirects():
     sys.stdout = _QueueWriter(sys.__stdout__)
     sys.stderr = _QueueWriter(sys.__stderr__, is_err=True)
     root_logger = logging.getLogger()
+    # Ensure INFO records reach our handler — root defaults to WARNING
+    root_logger.setLevel(logging.INFO)
     if not any(isinstance(h, _QueueHandler) for h in root_logger.handlers):
         h = _QueueHandler()
         h.setFormatter(logging.Formatter("%(name)s:%(message)s"))
@@ -81,27 +84,42 @@ def _install_redirects():
 
 def _update_status_from_line(text: str):
     tl = text.lower()
+    now = time.time()
+
+    # ── Meshtastic ─────────────────────────────────────────────────────
     if "[mesh]" in tl:
-        if "gateway registered" in tl or "directory push ok" in tl or "radio config report http 200" in tl:
+        if ("gateway registered" in tl or "directory push ok" in tl
+                or "radio config report http 200" in tl or "directory push: nodes" in tl):
             _status["mesh"] = "connected"
+            _last_hb["mesh"] = now
         elif "connecting to" in tl:
             _status["mesh"] = "connecting"
         elif "disconnected" in tl or "no serial port" in tl or "will retry" in tl:
             _status["mesh"] = "waiting"
         elif "error:" in tl or "serialexception" in tl:
             _status["mesh"] = "error"
-    if "mc_agent" in tl or "[rcpagent] meshcore" in tl:
-        if "heartbeat -> ok" in tl or ":connected" in tl:
+
+    # ── Meshcore — only mc_agent logger lines (not meshcore library noise) ──
+    if "mc_agent:" in tl:
+        # Positive signals — any of these mean the agent is alive and connected
+        if ("heartbeat -> ok" in tl or "mc_agent:connected" in tl
+                or "http 200" in tl or "contacts loaded" in tl
+                or "pushed" in tl or "config push" in tl):
             _status["mc"] = "connected"
-        elif "connecting to" in tl or "serial connection started" in tl:
+            _last_hb["mc"] = now
+        elif "connecting to" in tl:
             _status["mc"] = "connecting"
-        elif "no serial port" in tl or "waiting:" in tl or "retry" in tl:
+        # Only clear connected state on explicit disconnect signals
+        elif "no serial port found" in tl or "reconnecting in" in tl:
             _status["mc"] = "waiting"
-        elif "error" in tl and "heartbeat" not in tl:
+        elif "agent error:" in tl:
             _status["mc"] = "error"
 
 
 def _run_meshtastic():
+    # Delay so Meshcore has time to detect and claim its port first.
+    # Without this, both agents race to auto-detect the same COM port.
+    time.sleep(5)
     import meshtastic_agent
     try:
         meshtastic_agent.main()
@@ -207,7 +225,7 @@ def _launch_gui():
               command=_shutdown).pack(side=tk.LEFT)
 
     # ── Log area
-    log_outer = tk.Frame(root, bg=BG, padx=8, pady=(4, 8))
+    log_outer = tk.Frame(root, bg=BG, padx=8, pady=4)
     log_outer.pack(fill=tk.BOTH, expand=True)
 
     log = ScrolledText(log_outer, bg=LOG_BG, fg="#aabbcc",
@@ -265,7 +283,10 @@ def _launch_gui():
     }
 
     def _refresh_pills():
-        ms, mcs = _status["mesh"], _status["mc"]
+        now_p = time.time()
+        # If heartbeat seen within 90s, keep showing connected even during quiet gaps
+        ms  = _status["mesh"] if (now_p - _last_hb["mesh"] > 90 or _status["mesh"] != "connected") else "connected"
+        mcs = _status["mc"]   if (now_p - _last_hb["mc"]   > 90 or _status["mc"]   != "connected") else "connected"
         mc_bg, ms_txt = _STATUS_CFG.get(ms,  (C_WAIT, "○  WAITING"))
         cc_bg, mcs_txt = _STATUS_CFG.get(mcs, (C_WAIT, "○  WAITING"))
         mesh_lbl.config(text=f"MESHTASTIC  {ms_txt}", bg=mc_bg,  fg=BG)

@@ -1334,6 +1334,7 @@ class IngestMsgIn(BaseModel):
     src: Optional[str] = None
     dst: Optional[str] = None
     text: str
+    kind: Optional[str] = None
     meta: Optional[dict] = None
 
 
@@ -1430,6 +1431,7 @@ def ingest_message(body: IngestMsgIn):
                     )
 
             # ---- Insert message ----
+            msg_kind = (body.kind or "text").strip() or "text"
             keyring_store.db.execute("""
               INSERT OR REPLACE INTO rcp_message
                 (msg_id, room_id, fabric, src, dst, ts, kind, body, meta_json)
@@ -1441,7 +1443,7 @@ def ingest_message(body: IngestMsgIn):
                 body.src,
                 body.dst,
                 now,
-                "text",
+                msg_kind,
                 text,
                 _j(body.meta)
             ))
@@ -2792,8 +2794,12 @@ def get_radio_ports():
 
 @app.post("/admin/radio_ports")
 def set_radio_ports(payload: dict = Body(...)):
-    mc   = (payload.get("meshcore")   or "").strip()
-    mesh = (payload.get("meshtastic") or "").strip()
+    # Only update fields explicitly provided — None means "don't touch"
+    mc   = payload.get("meshcore")
+    mesh = payload.get("meshtastic")
+    if mc   is not None: mc   = str(mc).strip()
+    if mesh is not None: mesh = str(mesh).strip()
+
     lines = []
     try:
         with open(_ENV_PATH) as f:
@@ -2803,14 +2809,14 @@ def set_radio_ports(payload: dict = Body(...)):
     out = []
     mc_done = mesh_done = False
     for line in lines:
-        if line.startswith("RCP_MC_PORT="):
+        if line.startswith("RCP_MC_PORT=") and mc is not None:
             out.append(f"RCP_MC_PORT={mc}\n"); mc_done = True
-        elif line.startswith("RCP_MESH_PORT="):
+        elif line.startswith("RCP_MESH_PORT=") and mesh is not None:
             out.append(f"RCP_MESH_PORT={mesh}\n"); mesh_done = True
         else:
             out.append(line)
-    if not mc_done:   out.append(f"RCP_MC_PORT={mc}\n")
-    if not mesh_done: out.append(f"RCP_MESH_PORT={mesh}\n")
+    if not mc_done   and mc   is not None: out.append(f"RCP_MC_PORT={mc}\n")
+    if not mesh_done and mesh is not None: out.append(f"RCP_MESH_PORT={mesh}\n")
     with open(_ENV_PATH, "w") as f:
         f.writelines(out)
     return {"ok": True}

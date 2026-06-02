@@ -63,6 +63,24 @@ def _port_valid_for_os(port: str) -> bool:
     return not port.upper().startswith("COM")
 
 
+def _port_exists(port: str) -> bool:
+    """Check that the port actually appears in the OS port list right now."""
+    try:
+        import serial.tools.list_ports
+        available = {p.device.upper() for p in serial.tools.list_ports.comports()}
+        if available:
+            return port.upper() in available
+        # If list_ports returns nothing (Linux glob fallback), let it through
+    except Exception:
+        pass
+    # On Linux fall back to checking /dev glob
+    import glob as _glob
+    candidates = (sorted(_glob.glob("/dev/ttyUSB*")) +
+                  sorted(_glob.glob("/dev/ttyACM*")) +
+                  sorted(_glob.glob("/dev/serial/by-id/*")))
+    return port in candidates
+
+
 def _list_all_serial_ports() -> list:
     import sys
     result = []
@@ -93,15 +111,20 @@ def _report_available_ports() -> None:
         pass
 
 
-def _autodetect_port(exclude: str | None = None) -> str | None:
-    """Find the first available serial port, skipping any port claimed by another agent."""
+def _autodetect_port(exclude: str | None = None,
+                     bad_ports: set | None = None) -> str | None:
+    """Find the first available serial port, skipping claimed or confirmed-bad ports."""
     import sys
+    bad = {p.upper() for p in (bad_ports or set())}
     if sys.platform == "win32":
         try:
             import serial.tools.list_ports
             for p in serial.tools.list_ports.comports():
                 if exclude and p.device.upper() == exclude.upper():
                     log.info("skipping %s (in use by meshtastic agent)", p.device)
+                    continue
+                if p.device.upper() in bad:
+                    log.info("skipping %s (confirmed not a Meshcore device)", p.device)
                     continue
                 log.info("auto-detected Windows port: %s", p.device)
                 return p.device
@@ -112,11 +135,13 @@ def _autodetect_port(exclude: str | None = None) -> str | None:
     for c in candidates:
         if exclude and c == exclude:
             continue
+        if c.upper() in bad:
+            continue
         return c
     return None
 
 
-def pick_port() -> str | None:
+def pick_port(bad_ports: set | None = None) -> str | None:
     mesh_port = None
     try:
         r = requests.get(f"{RCP_API}/admin/radio_ports", headers=_auth_headers(), timeout=3)
@@ -126,15 +151,25 @@ def pick_port() -> str | None:
             mesh_port = data.get("meshtastic",  "").strip() or None
             if assigned:
                 if _port_valid_for_os(assigned):
-                    return assigned
-                # API has a path for a different OS — fall through to env var / autodetect
-                log.info("API port %r not valid on this OS — using env var or autodetect.", assigned)
+                    if _port_exists(assigned):
+                        return assigned
+                    # Port is valid for this OS but not currently present — device unplugged or stale save.
+                    log.info("API port %r not found in system — clearing and falling to autodetect.", assigned)
+                    try:
+                        requests.post(f"{RCP_API}/admin/radio_ports",
+                                      json={"meshcore": ""},
+                                      headers=_auth_headers(), timeout=3)
+                    except Exception:
+                        pass
+                else:
+                    # API has a path for a different OS — fall through to env var / autodetect
+                    log.info("API port %r not valid on this OS — using env var or autodetect.", assigned)
     except Exception:
         pass
     if PORT and _port_valid_for_os(PORT):
         return PORT
-    # No explicit assignment — auto-detect but skip whatever meshtastic is using
-    return _autodetect_port(exclude=mesh_port)
+    # No explicit assignment — auto-detect but skip whatever meshtastic is using and any bad ports
+    return _autodetect_port(exclude=mesh_port, bad_ports=bad_ports)
 
 
 def http_post(path: str, payload: dict) -> bool:
@@ -196,28 +231,29 @@ def push_contacts(mc: MeshCore) -> None:
 
     nodes = []
     for pub_hex, c in contacts.items():
-        adv_type  = c.get("adv_type", 1)
-        type_name = _ADV_TYPE_NAMES[adv_type] if adv_type < len(_ADV_TYPE_NAMES) else "NONE"
+        # Contact dict uses 'type' field (not 'adv_type') from the wire protocol
+        adv_type  = c.get("type") if c.get("type") is not None else c.get("adv_type", 1)
+        type_name = _ADV_TYPE_NAMES[adv_type] if adv_type is not None and adv_type < len(_ADV_TYPE_NAMES) else "NONE"
 
-        # Map Meshcore adv_type to RCP role:
-        # REP (2) = repeater/admin node → ROUTER
-        # ROOM (3) = channel room node → ROUTER (infrastructure)
-        # CLI (1) / SENS (4) / NONE (0) → CLIENT
+        # Map Meshcore type to RCP role
         role = "ROUTER" if adv_type in (2, 3) else "CLIENT"
 
+        lat = c.get("adv_lat")
+        lon = c.get("adv_lon")
+
         nodes.append({
-            "node_num":      0,
+            "node_num":      int(pub_hex[:8], 16) if len(pub_hex) >= 8 else 0,
             "node_id":       pub_hex,
-            "short_name":    c.get("adv_name", pub_hex[:8]),
-            "long_name":     c.get("adv_name", ""),
+            "short_name":    (c.get("adv_name") or pub_hex[:8]).strip("\x00"),
+            "long_name":     (c.get("adv_name") or "").strip("\x00"),
             "hw_model":      f"meshcore/{type_name}",
             "role":          role,
-            "last_heard_ts": c.get("last_heard_ts") or int(time.time()),
+            "last_heard_ts": c.get("last_advert") or c.get("last_heard_ts") or int(time.time()),
             "hops_away":     c.get("hops_away"),
             "snr":           None,
             "rssi":          None,
-            "lat":           c.get("adv_lat"),
-            "lon":           c.get("adv_lon"),
+            "lat":           lat if lat and lat != 0.0 else None,
+            "lon":           lon if lon and lon != 0.0 else None,
             "alt":           None,
         })
 
@@ -518,7 +554,20 @@ async def run_agent(port: str) -> None:
     if self_info:
         register_gateway(self_info, port)
     else:
-        log.warning("no SELF_INFO received — proceeding without gateway registration")
+        # No SELF_INFO means this is not a Meshcore device (wrong port — e.g. grabbed Meshtastic radio).
+        # Clear the saved port and signal main() to exclude this port from future autodetect.
+        log.warning("no SELF_INFO received — %s is not a Meshcore device, releasing port", port)
+        try:
+            requests.post(f"{RCP_API}/admin/radio_ports",
+                          json={"meshcore": ""},
+                          headers=_auth_headers(), timeout=3)
+        except Exception:
+            pass
+        try:
+            await mc.disconnect()
+        except Exception:
+            pass
+        return "wrong_device"  # signal to main() to add port to bad_ports
 
     # Push initial radio config and report available ports
     try:
@@ -527,43 +576,77 @@ async def run_agent(port: str) -> None:
         log.warning("initial mc config push error: %r", e)
     _report_available_ports()
 
-    # Subscribe to inbound messages and adverts
+    # Subscribe to inbound messages
     mc.subscribe(EventType.CONTACT_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_dm(mc, evt.payload)))
     mc.subscribe(EventType.CHANNEL_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_chan_msg(evt.payload)))
 
-    def _on_advert(evt):
+    def _ingest_contact_as_advert(c: dict):
+        """Store a contact (from NEW_CONTACT or ADVERTISEMENT refresh) in the advert feed and mesh node table."""
         try:
-            p = evt.payload if evt else {}
-            pubkey = p.get("public_key", b"")
-            if isinstance(pubkey, (bytes, bytearray)):
-                pubkey = pubkey.hex()
-            name = p.get("adv_name") or p.get("name") or pubkey[:8] or "unknown"
+            pubkey  = c.get("public_key", "")
+            name    = (c.get("adv_name") or pubkey[:8] or "unknown").strip("\x00")
+            adv_type = c.get("type")            # field is 'type' not 'adv_type'
+            lat     = c.get("adv_lat")
+            lon     = c.get("adv_lon")
+            last_advert = c.get("last_advert")  # firmware timestamp (seconds since boot)
+
+            # Advert feed entry (shown in MC Chat tab)
             http_post("/admin/ingest_message", {
                 "fabric": "meshcore",
-                "room_id": MC_ROOM_ID,
+                "room_id": ROOM_ID,
                 "src": pubkey,
                 "kind": "advert",
                 "text": name,
                 "meta": {
-                    "adv_type": p.get("adv_type"),
-                    "freq": p.get("radio_freq"),
-                    "tx_power": p.get("tx_power"),
-                    "lat": p.get("adv_lat"),
-                    "lon": p.get("adv_lon"),
+                    "adv_type": adv_type,
+                    "lat": lat,
+                    "lon": lon,
                 },
             })
+
+            # Also upsert into the mesh node table so it shows on the map
+            node_num = int(pubkey[:8], 16) if len(pubkey) >= 8 else 0
+            http_post("/admin/meshtastic/nodes_upsert", {
+                "nodes": [{
+                    "node_id":    pubkey,
+                    "node_num":   node_num,
+                    "short_name": name[:4],
+                    "long_name":  name,
+                    "hw_model":   f"MC-type{adv_type}" if adv_type is not None else "Meshcore",
+                    "lat":        lat if lat and lat != 0.0 else None,
+                    "lon":        lon if lon and lon != 0.0 else None,
+                }],
+                "fabric": "meshcore",
+            })
         except Exception as exc:
-            log.debug("advert ingest error: %r", exc)
+            log.warning("contact advert ingest error: %r", exc)
 
-    try:
-        mc.subscribe(EventType.ADVERTISEMENT, _on_advert)
-    except Exception:
-        pass  # older meshcore-py may not have this event
+    # NEW_CONTACT fires when a fresh advert arrives from a node not yet in contacts
+    mc.subscribe(EventType.NEW_CONTACT, lambda evt: _ingest_contact_as_advert(evt.payload or {}))
 
-    # Fetch initial contacts
+    # ADVERTISEMENT fires when an already-known contact re-advertises; payload only has public_key.
+    # Refresh the full contact list and re-ingest so the last_seen time updates.
+    def _on_readvert(evt):
+        try:
+            pubkey = (evt.payload or {}).get("public_key", "")
+            c = mc.contacts.get(pubkey) or {}
+            if c:
+                _ingest_contact_as_advert(c)
+        except Exception as exc:
+            log.debug("readvert ingest error: %r", exc)
+
+    mc.subscribe(EventType.ADVERTISEMENT, _on_readvert)
+
+    # Fetch initial contacts and immediately populate the advert feed
     try:
         await mc.commands.get_contacts()
         log.info("contacts loaded: %d", len(mc.contacts))
+        # Seed the MC Chat advert feed with all already-known contacts
+        for c in mc.contacts.values():
+            try:
+                _ingest_contact_as_advert(c)
+            except Exception:
+                pass
     except Exception as exc:
         log.warning("get_contacts error: %r", exc)
 
@@ -622,10 +705,10 @@ async def run_agent(port: str) -> None:
                 pa = http_get("/admin/mc/pending")
                 if pa and pa.get("actions"):
                     if pa["actions"].get("send_advert"):
-                        await asyncio.wait_for(mc.commands.send_advert(flood=True), timeout=10)
-                        log.info("network advert sent")
+                        result = await asyncio.wait_for(mc.commands.send_advert(flood=True), timeout=10)
+                        log.info("network advert sent (result: %s)", result)
             except Exception as exc:
-                log.debug("mc pending actions error: %r", exc)
+                log.warning("mc pending actions error: %r", exc)
 
         # Reconnect if port assignment changed
         if now - port_check_last >= 30.0:
@@ -646,11 +729,13 @@ async def run_agent(port: str) -> None:
 
 async def main() -> None:
     last_ports_report_idle = 0.0
+    # Ports confirmed not to be Meshcore devices this session — excluded from autodetect
+    _bad_ports: set = set()
+
     while True:
-        port = pick_port()
+        port = pick_port(bad_ports=_bad_ports)
         if not port:
             log.warning("no serial port found — retry in %ss", RECONNECT_SEC)
-            # Report available ports while idle so user can assign one via the dashboard
             now_idle = time.time()
             if now_idle - last_ports_report_idle >= 30.0:
                 _report_available_ports()
@@ -667,7 +752,19 @@ async def main() -> None:
             pass
 
         try:
-            await run_agent(port)
+            result = await run_agent(port)
+            if result == "wrong_device":
+                log.info("adding %s to bad-port exclusion list for this session", port)
+                _bad_ports.add(port.upper())
+                continue  # skip the reconnect sleep — try next port immediately
+        except PermissionError as exc:
+            log.warning("port %s access denied — is another app using it? Clearing saved port.", port)
+            try:
+                requests.post(f"{RCP_API}/admin/radio_ports",
+                              json={"meshcore": ""},
+                              headers=_auth_headers(), timeout=3)
+            except Exception:
+                pass
         except Exception as exc:
             log.error("agent error: %s", exc)
             traceback.print_exc()

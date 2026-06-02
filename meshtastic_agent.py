@@ -54,6 +54,22 @@ def _port_valid_for_os(port: str) -> bool:
     return not port.upper().startswith("COM")
 
 
+def _port_exists(port: str) -> bool:
+    """Return True only if the port is currently present in the OS device list."""
+    try:
+        import serial.tools.list_ports
+        available = {p.device.upper() for p in serial.tools.list_ports.comports()}
+        if available:
+            return port.upper() in available
+    except Exception:
+        pass
+    import glob as _glob
+    candidates = (sorted(_glob.glob("/dev/ttyUSB*")) +
+                  sorted(_glob.glob("/dev/ttyACM*")) +
+                  sorted(_glob.glob("/dev/serial/by-id/*")))
+    return port in candidates
+
+
 def _autodetect_port(exclude: str | None = None) -> str | None:
     """Find the first available serial port, skipping any port claimed by another agent."""
     import sys
@@ -119,9 +135,18 @@ def pick_port() -> str | None:
             mc_port  = data.get("meshcore",    "").strip() or None
             if assigned:
                 if _port_valid_for_os(assigned):
-                    return assigned
-                # API has a path for a different OS — fall through to env var / autodetect
-                print(f"[MESH] API port {assigned!r} not valid on this OS — using env var or autodetect.", flush=True)
+                    if _port_exists(assigned):
+                        return assigned
+                    print(f"[MESH] API port {assigned!r} not found in system — clearing and falling to autodetect.", flush=True)
+                    try:
+                        requests.post(f"{RCP_API}/admin/radio_ports",
+                                      json={"meshtastic": ""},
+                                      headers=_auth_headers(), timeout=3)
+                    except Exception:
+                        pass
+                else:
+                    # API has a path for a different OS — fall through to env var / autodetect
+                    print(f"[MESH] API port {assigned!r} not valid on this OS — using env var or autodetect.", flush=True)
     except Exception:
         pass
     if PORT and _port_valid_for_os(PORT):
@@ -676,6 +701,7 @@ def main():
 
         print(f"[MESH] Connecting to {port} ...", flush=True)
         iface = None
+        _perm_fail_count = 0
         try:
             iface = SerialInterface(devPath=port)
 
@@ -868,9 +894,31 @@ def main():
             print("[MESH] stopped (ctrl-c)", flush=True)
             return
         except Exception as e:
+            err_str = str(e).lower()
             print("[MESH] ERROR:", repr(e), flush=True)
             traceback.print_exc()
-            time.sleep(POLL_RECONNECT_SEC)
+
+            if "timed out" in err_str or "timeout" in err_str:
+                # MeshInterfaceError: handshake timed out; port may still be held by OS.
+                # Wait generously before retrying — Windows needs ~15s to release it.
+                print("[MESH] Handshake timed out — waiting 15s for OS to release port...", flush=True)
+                time.sleep(15)
+            elif "access is denied" in err_str or "permission" in err_str:
+                _perm_fail_count += 1
+                if _perm_fail_count >= 4:
+                    # Port is persistently locked — clear it so next pick_port() autodetects a fresh one.
+                    print(f"[MESH] {port} denied {_perm_fail_count}x — clearing saved port, will autodetect.", flush=True)
+                    try:
+                        requests.post(f"{RCP_API}/admin/radio_ports",
+                                      json={"meshtastic": ""},
+                                      headers=_auth_headers(), timeout=3)
+                    except Exception:
+                        pass
+                else:
+                    print(f"[MESH] Port denied ({_perm_fail_count}/4) — waiting 10s for OS lock to clear...", flush=True)
+                    time.sleep(10)
+            else:
+                time.sleep(POLL_RECONNECT_SEC)
         finally:
             try:
                 if iface is not None:
