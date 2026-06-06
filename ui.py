@@ -1228,16 +1228,13 @@ function meshPassesWindow(n, nowSec) {
   }
 
   // Directory mode:
-  // 1) If we have real RF-heard time, respect the freshness window.
-  if (heardTs) {
-    return (nowSec - heardTs) <= maxAge;
-  }
+  // 1) If RF-heard time is recent, show it.
+  if (heardTs && (nowSec - heardTs) <= maxAge) return true;
 
-  // 2) If this is directory-only, still respect the freshness window,
-  //    but use updated_ts as the fallback age signal.
-  if (updatedTs) {
-    return (nowSec - updatedTs) <= maxAge;
-  }
+  // 2) Fall back to updated_ts — when our agent last pushed this node.
+  //    This covers nodes the radio knows about but hasn't heard via RF
+  //    in the window (e.g. after a reconnect with a stale node database).
+  if (updatedTs && (nowSec - updatedTs) <= maxAge) return true;
 
   return false;
 }

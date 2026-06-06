@@ -680,6 +680,9 @@ def main():
     pub.subscribe(on_receive, "meshtastic.receive")
 
     last_ports_report_idle = 0.0
+    _perm_fail_count = 0   # persists across retries — counts consecutive PermissionErrors on same port
+    _last_perm_port  = ""  # which port the failures are on; resets counter when port changes
+
     while True:
         port = pick_port()
         if not port:
@@ -701,9 +704,11 @@ def main():
 
         print(f"[MESH] Connecting to {port} ...", flush=True)
         iface = None
-        _perm_fail_count = 0
         try:
             iface = SerialInterface(devPath=port)
+            # Successful open — reset consecutive failure counters
+            _perm_fail_count = 0
+            _last_perm_port  = ""
 
                         # --- register gateway (once per connection) ---
             try:
@@ -904,10 +909,15 @@ def main():
                 print("[MESH] Handshake timed out — waiting 15s for OS to release port...", flush=True)
                 time.sleep(15)
             elif "access is denied" in err_str or "permission" in err_str:
+                if port != _last_perm_port:
+                    _perm_fail_count = 0
+                    _last_perm_port  = port
                 _perm_fail_count += 1
-                if _perm_fail_count >= 4:
-                    # Port is persistently locked — clear it so next pick_port() autodetects a fresh one.
+                if _perm_fail_count >= 5:
+                    # Persistently locked — clear so next pick_port() autodetects a fresh one.
                     print(f"[MESH] {port} denied {_perm_fail_count}x — clearing saved port, will autodetect.", flush=True)
+                    _perm_fail_count = 0
+                    _last_perm_port  = ""
                     try:
                         requests.post(f"{RCP_API}/admin/radio_ports",
                                       json={"meshtastic": ""},
@@ -915,8 +925,9 @@ def main():
                     except Exception:
                         pass
                 else:
-                    print(f"[MESH] Port denied ({_perm_fail_count}/4) — waiting 10s for OS lock to clear...", flush=True)
-                    time.sleep(10)
+                    wait = 10 if _perm_fail_count < 3 else 20
+                    print(f"[MESH] Port denied ({_perm_fail_count}/5) — waiting {wait}s for driver to finish initializing...", flush=True)
+                    time.sleep(wait)
             else:
                 time.sleep(POLL_RECONNECT_SEC)
         finally:
