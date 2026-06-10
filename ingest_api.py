@@ -1619,9 +1619,25 @@ def mc_pending():
 def mc_room_join(payload: dict = Body(...)):
     """Queue a room-server login TX job."""
     contact_key = str(payload.get("contact_key", "")).strip()
-    password = str(payload.get("password", "hello")).strip()
+    password    = str(payload.get("password", "hello")).strip()
     if not contact_key:
         return JSONResponse({"ok": False, "error": "contact_key required"}, status_code=400)
+    # Verify room server is known to the agent's companion radio
+    row = keyring_store.db.execute(
+        "SELECT 1 FROM rcp_mesh_node WHERE fabric='meshcore' AND node_id=? LIMIT 1",
+        (contact_key,),
+    ).fetchone()
+    if not row:
+        # Try prefix match (contacts use first N chars)
+        prefix_row = keyring_store.db.execute(
+            "SELECT 1 FROM rcp_mesh_node WHERE fabric='meshcore' AND node_id LIKE ? LIMIT 1",
+            (contact_key[:12] + "%",),
+        ).fetchone()
+        if not prefix_row:
+            return JSONResponse(
+                {"ok": False, "error": "room_server_not_in_contacts"},
+                status_code=404,
+            )
     now = _now()
     import json as _json
     with DB_WRITE_LOCK:
@@ -2093,6 +2109,77 @@ def rcp_update_node(node_hex: str, body: dict = Body(...)):
     keyring_store.db.commit()
 
     return {"ok": True}
+
+@app.get("/rcp/global_map")
+def rcp_global_map(since_hours: int = 24):
+    """Proxy the relay's global map, merged with local GPS nodes as a fallback."""
+    relay_url   = _fed_config.get("relay_url", "").rstrip("/")
+    api_key     = _fed_config.get("api_key", "")
+    since_local = int(time.time()) - (since_hours * 3600)
+
+    # Always include local nodes (GPS and non-GPS) for the fallback + directory
+    local_nodes: list = []
+    try:
+        rows = keyring_store.db.execute(
+            """SELECT fabric, node_id, node_num, short_name, lat, lon, last_heard_ts, updated_ts
+               FROM rcp_mesh_node
+               WHERE (last_heard_ts >= ? OR updated_ts >= ?)""",
+            (since_local, since_local),
+        ).fetchall()
+        for r in rows:
+            fabric, node_id_raw, node_num, short_name, lat, lon, last_heard_ts, updated_ts = r
+            try:
+                n_num = int(node_num or 0)
+                if fabric == "meshcore":
+                    _src = f"mc:{node_id_raw or n_num}"
+                elif fabric == "lxmf":
+                    _src = f"lxmf:{node_id_raw or n_num}"
+                else:
+                    _src = f"mt:{n_num}"
+                rcp_id = hashlib.sha256(_src.encode()).hexdigest()
+            except Exception:
+                continue
+            local_nodes.append({
+                "node_id":      rcp_id,
+                "name":         short_name or rcp_id[:8],
+                "fabric":       fabric,
+                "last_seen_ts": last_heard_ts or updated_ts,
+                "reporter_count": 1,
+                "lat":          lat if lat and lat != 0.0 else None,
+                "lon":          lon if lon and lon != 0.0 else None,
+                "trust_status": "UNKNOWN",
+                "vouch_count":  0,
+                "warn_count":   0,
+                "source":       "local",
+            })
+    except Exception:
+        pass
+
+    if not relay_url:
+        return {"ok": True, "nodes": local_nodes, "relay_url": None,
+                "since_hours": since_hours}
+
+    try:
+        headers = {"X-RCP-Key": api_key} if api_key else {}
+        r = requests.get(f"{relay_url}/relay/map",
+                         params={"since_hours": since_hours},
+                         headers=headers, timeout=10)
+        data = r.json()
+        relay_nodes = data.get("nodes", [])
+        # Enrich relay nodes with local friendly names
+        local_name_map = {n["node_id"]: n["name"] for n in local_nodes if n.get("name")}
+        for n in relay_nodes:
+            if "name" not in n or not n.get("name"):
+                n["name"] = local_name_map.get(n["node_id"])
+        # Relay nodes take precedence (have multi-reporter trust); local fills gaps
+        relay_ids   = {n["node_id"] for n in relay_nodes}
+        data["nodes"]     = relay_nodes + [n for n in local_nodes if n["node_id"] not in relay_ids]
+        data["relay_url"] = relay_url
+        return data
+    except Exception as exc:
+        return {"ok": True, "nodes": local_nodes, "relay_url": relay_url,
+                "error": str(exc), "since_hours": since_hours}
+
 
 @app.get("/observed/stats")
 def observed_stats(limit: int = 5000):
@@ -2778,7 +2865,7 @@ _ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
 @app.get("/admin/radio_ports")
 def get_radio_ports():
-    ports = {"meshcore": "", "meshtastic": ""}
+    ports = {"meshcore": "", "meshtastic": "", "meshcore_type": 1}
     try:
         with open(_ENV_PATH) as f:
             for line in f:
@@ -2787,6 +2874,11 @@ def get_radio_ports():
                     ports["meshcore"] = line.split("=", 1)[1].strip()
                 elif line.startswith("RCP_MESH_PORT="):
                     ports["meshtastic"] = line.split("=", 1)[1].strip()
+                elif line.startswith("RCP_MC_TYPE="):
+                    try:
+                        ports["meshcore_type"] = int(line.split("=", 1)[1].strip())
+                    except ValueError:
+                        pass
     except FileNotFoundError:
         pass
     return {"ok": True, "ports": ports, "available_ports": _detected_ports}
@@ -2795,10 +2887,14 @@ def get_radio_ports():
 @app.post("/admin/radio_ports")
 def set_radio_ports(payload: dict = Body(...)):
     # Only update fields explicitly provided — None means "don't touch"
-    mc   = payload.get("meshcore")
-    mesh = payload.get("meshtastic")
-    if mc   is not None: mc   = str(mc).strip()
-    if mesh is not None: mesh = str(mesh).strip()
+    mc      = payload.get("meshcore")
+    mesh    = payload.get("meshtastic")
+    mc_type = payload.get("meshcore_type")
+    if mc      is not None: mc      = str(mc).strip()
+    if mesh    is not None: mesh    = str(mesh).strip()
+    if mc_type is not None:
+        try: mc_type = int(mc_type)
+        except (ValueError, TypeError): mc_type = None
 
     lines = []
     try:
@@ -2807,16 +2903,19 @@ def set_radio_ports(payload: dict = Body(...)):
     except FileNotFoundError:
         pass
     out = []
-    mc_done = mesh_done = False
+    mc_done = mesh_done = mc_type_done = False
     for line in lines:
         if line.startswith("RCP_MC_PORT=") and mc is not None:
             out.append(f"RCP_MC_PORT={mc}\n"); mc_done = True
         elif line.startswith("RCP_MESH_PORT=") and mesh is not None:
             out.append(f"RCP_MESH_PORT={mesh}\n"); mesh_done = True
+        elif line.startswith("RCP_MC_TYPE=") and mc_type is not None:
+            out.append(f"RCP_MC_TYPE={mc_type}\n"); mc_type_done = True
         else:
             out.append(line)
-    if not mc_done   and mc   is not None: out.append(f"RCP_MC_PORT={mc}\n")
-    if not mesh_done and mesh is not None: out.append(f"RCP_MESH_PORT={mesh}\n")
+    if not mc_done      and mc      is not None: out.append(f"RCP_MC_PORT={mc}\n")
+    if not mesh_done    and mesh    is not None: out.append(f"RCP_MESH_PORT={mesh}\n")
+    if not mc_type_done and mc_type is not None: out.append(f"RCP_MC_TYPE={mc_type}\n")
     with open(_ENV_PATH, "w") as f:
         f.writelines(out)
     return {"ok": True}
@@ -3443,7 +3542,7 @@ async def _federation_sync_loop():
 
 
 def _push_sightings(relay_url: str, api_key: str) -> None:
-    """Batch-push recently-seen nodes to the relay sightings endpoint."""
+    """Batch-push recently-seen nodes to the relay sightings endpoint, including GPS coords."""
     since = int(time.time()) - 310
     try:
         rows = keyring_store.db.execute(
@@ -3458,16 +3557,42 @@ def _push_sightings(relay_url: str, api_key: str) -> None:
     if not rows:
         return
 
-    sightings = [
-        {
-            "node_id":      r[0].hex() if isinstance(r[0], (bytes, bytearray)) else r[0],
+    # Build rcp_id → (lat, lon) lookup from rcp_mesh_node for GPS-equipped nodes
+    latlon: dict = {}
+    try:
+        gps_rows = keyring_store.db.execute(
+            "SELECT fabric, node_id, node_num, lat, lon FROM rcp_mesh_node "
+            "WHERE lat IS NOT NULL AND lon IS NOT NULL AND lat != 0.0 AND lon != 0.0"
+        ).fetchall()
+        for fabric, node_id, node_num, lat, lon in gps_rows:
+            try:
+                if fabric == "meshcore":
+                    src = f"mc:{node_id or int(node_num)}"
+                elif fabric == "lxmf":
+                    src = f"lxmf:{node_id or int(node_num)}"
+                else:
+                    src = f"mt:{int(node_num)}"
+                rcp_id = hashlib.sha256(src.encode()).hexdigest()
+                latlon[rcp_id] = (lat, lon)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    sightings = []
+    for r in rows:
+        if not r[0] or not r[3]:
+            continue
+        node_hex = r[0].hex() if isinstance(r[0], (bytes, bytearray)) else r[0]
+        coords   = latlon.get(node_hex)
+        sightings.append({
+            "node_id":      node_hex,
             "fabric":       r[1] or "unknown",
             "last_seen_ts": r[3],
             "hop_count":    r[2],
-        }
-        for r in rows
-        if r[0] and r[3]
-    ]
+            "lat":          coords[0] if coords else None,
+            "lon":          coords[1] if coords else None,
+        })
 
     if not sightings:
         return

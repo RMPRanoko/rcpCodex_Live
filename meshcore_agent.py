@@ -41,7 +41,7 @@ RECONNECT_SEC   = float(os.environ.get("RCP_MC_RECONNECT_SEC", "5"))
 BAUD_RATE       = int(os.environ.get("RCP_MC_BAUD", "115200"))
 DIR_EVERY       = float(os.environ.get("RCP_MC_DIR_EVERY", "30"))
 TEL_EVERY       = float(os.environ.get("RCP_MC_TEL_EVERY", "30"))
-HTTP_TIMEOUT    = float(os.environ.get("RCP_HTTP_TIMEOUT", "10"))
+HTTP_TIMEOUT    = float(os.environ.get("RCP_HTTP_TIMEOUT", "3"))
 
 # Meshcore contact adv_type values
 _ADV_TYPE_NAMES = ["NONE", "CLI", "REP", "ROOM", "SENS"]
@@ -141,7 +141,11 @@ def _autodetect_port(exclude: str | None = None,
     return None
 
 
+_mc_device_type: int = 1  # set by pick_port() from API; used in config push to force adv_type
+
+
 def pick_port(bad_ports: set | None = None) -> str | None:
+    global _mc_device_type
     mesh_port = None
     try:
         r = requests.get(f"{RCP_API}/admin/radio_ports", headers=_auth_headers(), timeout=3)
@@ -149,6 +153,7 @@ def pick_port(bad_ports: set | None = None) -> str | None:
             data = r.json().get("ports", {})
             assigned  = data.get("meshcore",    "").strip()
             mesh_port = data.get("meshtastic",  "").strip() or None
+            _mc_device_type = int(data.get("meshcore_type", 1) or 1)
             if assigned:
                 if _port_valid_for_os(assigned):
                     if _port_exists(assigned):
@@ -204,8 +209,11 @@ def http_delete(path: str) -> bool:
 
 
 def register_gateway(self_info: dict, port: str) -> None:
-    pub_hex = self_info.get("public_key", "")
-    name    = self_info.get("name", "meshcore")
+    pub_hex  = self_info.get("public_key", "")
+    name     = self_info.get("name", "meshcore")
+    adv_type = self_info.get("adv_type") if self_info.get("adv_type") is not None else self_info.get("type", 1)
+    type_name = _ADV_TYPE_NAMES[adv_type] if adv_type is not None and adv_type < len(_ADV_TYPE_NAMES) else "UNKNOWN"
+    log.info("device type: %s (adv_type=%s)", type_name, adv_type)
     http_post("/admin/meshtastic/gateway", {
         "fabric":    "meshcore",
         "node_num":  0,
@@ -213,7 +221,7 @@ def register_gateway(self_info: dict, port: str) -> None:
         "label":     name,
         "meta": {
             "public_key": pub_hex,
-            "adv_type":   self_info.get("adv_type"),
+            "adv_type":   self_info.get("adv_type") if self_info.get("adv_type") is not None else self_info.get("type"),
             "freq":       self_info.get("radio_freq"),
             "bw":         self_info.get("radio_bw"),
             "sf":         self_info.get("radio_sf"),
@@ -289,7 +297,8 @@ async def poll_telemetry(mc: MeshCore, self_info: dict) -> None:
         "node_id":    pub_hex,
     }
 
-    http_post(f"/admin/node/{rcp_id}/transport", {
+    _tl = asyncio.get_running_loop()
+    await _tl.run_in_executor(None, http_post, f"/admin/node/{rcp_id}/transport", {
         "transport": "meshcore",
         "status":    "up",
         "quality":   None,
@@ -300,7 +309,8 @@ async def poll_telemetry(mc: MeshCore, self_info: dict) -> None:
 
 
 async def poll_tx(mc: MeshCore) -> None:
-    data = http_get(f"/admin/tx/next?fabric=meshcore")
+    _tloop = asyncio.get_running_loop()
+    data = await _tloop.run_in_executor(None, http_get, f"/admin/tx/next?fabric=meshcore")
     if not data or not data.get("ok") or not data.get("job"):
         return
 
@@ -309,32 +319,49 @@ async def poll_tx(mc: MeshCore) -> None:
     selector = job.get("selector") or ""
     text    = job.get("text") or ""
 
-    meta = {}
-    try:
-        meta = json.loads(job.get("meta_json") or "{}")
-    except Exception:
-        pass
+    # API returns meta as already-parsed dict under key "meta" (not "meta_json")
+    meta = job.get("meta") or {}
 
     success = False
     try:
         if meta.get("login") and selector.startswith("dest:"):
-            # Room server login
+            # Room server login — refresh contacts first so mc.contacts is up-to-date
             dest_key = selector[5:]
             contact  = mc.get_contact_by_key_prefix(dest_key) or mc.get_contact_by_key_prefix(dest_key[:6])
+            if not contact:
+                log.info("TX job %d: contact not in mc.contacts (%d contacts), refreshing...",
+                         job_id, len(mc.contacts))
+                try:
+                    await asyncio.wait_for(mc.commands.get_contacts(), timeout=10)
+                except Exception:
+                    pass
+                contact = mc.get_contact_by_key_prefix(dest_key) or mc.get_contact_by_key_prefix(dest_key[:6])
             if contact:
+                log.info("TX job %d: sending room login to %s (contact: %s)",
+                         job_id, dest_key[:8], contact.get("adv_name", "?"))
                 await asyncio.wait_for(mc.commands.send_login(contact, text), timeout=15)
                 log.info("TX job %d: room login sent to %s", job_id, dest_key[:8])
                 success = True
             else:
-                log.warning("TX job %d: room contact not found for %s", job_id, dest_key)
+                log.warning("TX job %d: room contact '%s...' not found — mc.contacts has %d entries: %s",
+                            job_id, dest_key[:8], len(mc.contacts), list(mc.contacts.keys())[:3])
         elif selector.startswith("dest:"):
             dest_key = selector[5:]
             contact  = mc.get_contact_by_key_prefix(dest_key) or mc.get_contact_by_key_prefix(dest_key[:6])
+            if not contact:
+                log.info("TX job %d: contact not in mc.contacts, refreshing...", job_id)
+                try:
+                    await asyncio.wait_for(mc.commands.get_contacts(), timeout=10)
+                except Exception:
+                    pass
+                contact = mc.get_contact_by_key_prefix(dest_key) or mc.get_contact_by_key_prefix(dest_key[:6])
             if contact:
                 await asyncio.wait_for(mc.commands.send_msg(contact, text), timeout=15)
+                log.info("TX job %d: msg sent to %s", job_id, dest_key[:8])
                 success = True
             else:
-                log.warning("TX job %d: contact not found for selector %s", job_id, selector)
+                log.warning("TX job %d: contact not found after refresh — mc.contacts has %d entries: %s",
+                            job_id, len(mc.contacts), list(mc.contacts.keys())[:3])
         else:
             await asyncio.wait_for(mc.commands.send_chan_msg(CHANNEL, text), timeout=15)
             success = True
@@ -342,7 +369,7 @@ async def poll_tx(mc: MeshCore) -> None:
         log.warning("TX job %d send error: %r", job_id, exc)
 
     status = "done" if success else "error"
-    http_post(f"/admin/tx/{job_id}/ack", {"status": status})
+    await _tloop.run_in_executor(None, http_post, f"/admin/tx/{job_id}/ack", {"status": status})
     log.info("TX job %d %s", job_id, status)
 
 
@@ -353,41 +380,57 @@ def make_dm_room_name(pub_hex: str, mc: MeshCore) -> str:
 
 
 def ingest_dm(mc: MeshCore, payload: dict) -> None:
-    pubkey_prefix = payload.get("pubkey_prefix", "")
-    text          = payload.get("text", "")
-    ts            = payload.get("sender_timestamp", int(time.time()))
+    try:
+        pubkey_prefix = payload.get("pubkey_prefix", "")
+        text          = payload.get("text", "")
+        ts            = payload.get("sender_timestamp", int(time.time()))
+        log.info("incoming DM from prefix=%s: %s", pubkey_prefix[:8] if pubkey_prefix else "?", text[:60])
 
-    # Resolve full public key from prefix for room naming
-    contact = mc.get_contact_by_key_prefix(pubkey_prefix)
-    full_key = contact.get("public_key", pubkey_prefix) if contact else pubkey_prefix
+        contact = mc.get_contact_by_key_prefix(pubkey_prefix)
+        full_key = contact.get("public_key", pubkey_prefix) if contact else pubkey_prefix
 
-    room_id = f"dm_mc_{full_key[:12]}"
-    http_post("/admin/ingest_message", {
-        "fabric":  "meshcore",
-        "room_id": room_id,
-        "src":     full_key,
-        "dst":     "local",
-        "text":    text,
-        "meta":    {"sender_timestamp": ts, "pubkey_prefix": pubkey_prefix},
-    })
-    log.info("DM from %s: %s", full_key[:12], text[:60])
+        room_id = f"dm_mc_{full_key[:12]}"
+        body = {
+            "fabric":  "meshcore",
+            "room_id": room_id,
+            "src":     full_key,
+            "dst":     "local",
+            "text":    text,
+            "meta":    {"sender_timestamp": ts, "pubkey_prefix": pubkey_prefix},
+        }
+        for attempt in range(3):
+            if http_post("/admin/ingest_message", body):
+                break
+            if attempt < 2:
+                time.sleep(1)
+        log.info("DM from %s: %s", full_key[:12], text[:60])
+    except Exception as exc:
+        log.warning("ingest_dm exception: %r", exc)
 
 
 def ingest_chan_msg(payload: dict) -> None:
-    text    = payload.get("text", "")
-    chan    = payload.get("channel_idx", CHANNEL)
-    src     = payload.get("pubkey_prefix") or payload.get("src", "unknown")
-    ts      = payload.get("sender_timestamp", int(time.time()))
+    try:
+        text    = payload.get("text", "")
+        chan    = payload.get("channel_idx", CHANNEL)
+        src     = payload.get("pubkey_prefix") or payload.get("src", "unknown")
+        ts      = payload.get("sender_timestamp", int(time.time()))
 
-    http_post("/admin/ingest_message", {
-        "fabric":  "meshcore",
-        "room_id": ROOM_ID,
-        "src":     src,
-        "dst":     f"chan:{chan}",
-        "text":    text,
-        "meta":    {"channel_idx": chan, "sender_timestamp": ts},
-    })
-    log.info("chan[%d] from %s: %s", chan, str(src)[:12], text[:60])
+        body = {
+            "fabric":  "meshcore",
+            "room_id": ROOM_ID,
+            "src":     src,
+            "dst":     f"chan:{chan}",
+            "text":    text,
+            "meta":    {"channel_idx": chan, "sender_timestamp": ts},
+        }
+        for attempt in range(3):
+            if http_post("/admin/ingest_message", body):
+                break
+            if attempt < 2:
+                time.sleep(1)
+        log.info("chan[%d] from %s: %s", chan, str(src)[:12], text[:60])
+    except Exception as exc:
+        log.warning("ingest_chan_msg exception: %r", exc)
 
 
 async def _push_mc_radio_config(mc, self_info: dict) -> None:
@@ -400,7 +443,10 @@ async def _push_mc_radio_config(mc, self_info: dict) -> None:
                 "lat":            self_info.get("adv_lat"),
                 "lon":            self_info.get("adv_lon"),
                 "adv_loc_policy": self_info.get("adv_loc_policy", 0),
-                "adv_type":       self_info.get("adv_type", 1),
+                # Use manually-assigned device type if SELF_INFO didn't provide one
+                "adv_type":       _mc_device_type if _mc_device_type != 1
+                                  else (self_info.get("adv_type") if self_info.get("adv_type") is not None
+                                        else self_info.get("type", 1)),
             },
             "radio": {
                 "freq":         self_info.get("radio_freq"),
@@ -434,6 +480,17 @@ async def _push_mc_radio_config(mc, self_info: dict) -> None:
             cv = await asyncio.wait_for(mc.commands.get_custom_vars(), timeout=5)
             if cv and hasattr(cv, "payload") and cv.payload:
                 config["cli_vars"] = dict(cv.payload)
+                log.info("CLI vars received: %s", list(cv.payload.keys()))
+                # Detect device type from CLI vars when SELF_INFO was unavailable
+                cur_adv_type = config["identity"].get("adv_type", 1)
+                if cur_adv_type == 1:
+                    cli_keys = set(cv.payload.keys())
+                    if "dutycycle" in cli_keys or "loop.detect" in cli_keys:
+                        config["identity"]["adv_type"] = 2  # Repeater
+                        log.info("detected REPEATER from CLI vars")
+                    elif "room.password" in cli_keys or "allow.read.only" in cli_keys:
+                        config["identity"]["adv_type"] = 3  # Room Server
+                        log.info("detected ROOM SERVER from CLI vars")
         except Exception:
             pass
         r = requests.post(
@@ -449,6 +506,11 @@ async def _push_mc_radio_config(mc, self_info: dict) -> None:
 
 async def _apply_mc_radio_config(mc, config: dict, cur_info: dict) -> None:
     """Apply a pending Meshcore config dict from the UI to the radio."""
+    # Repeater and Room Server firmware don't support CLI config write commands
+    if _mc_device_type not in (0, 1):
+        log.info("config apply skipped — device type %d (repeater/room) does not support write commands", _mc_device_type)
+        return
+
     identity = config.get("identity", {})
     radio    = config.get("radio", {})
     advanced = config.get("advanced", {})
@@ -502,7 +564,7 @@ async def _apply_mc_radio_config(mc, config: dict, cur_info: dict) -> None:
         except Exception as e:
             log.warning("mc set_radio error: %r", e)
 
-    if "tx_power" in radio:
+    if "tx_power" in radio and radio.get("tx_power") is not None:
         try:
             await asyncio.wait_for(mc.commands.set_tx_power(int(radio["tx_power"])), timeout=10)
             log.info("mc tx_power written: %d", radio["tx_power"])
@@ -546,28 +608,35 @@ async def run_agent(port: str) -> None:
 
     # connect() already calls send_appstart() which triggers SELF_INFO event;
     # the library populates mc.self_info via its internal subscription.
+    # Repeater/Room Server firmware can take longer to respond — wait up to 20s.
     self_info = mc.self_info or {}
     if not self_info:
-        evt = await mc.wait_for_event(EventType.SELF_INFO, timeout=5)
+        evt = await mc.wait_for_event(EventType.SELF_INFO, timeout=20)
         self_info = (evt.payload if evt else mc.self_info) or {}
+
+    # If still no SELF_INFO, try sending appstart once more and wait again
+    if not self_info:
+        log.info("no SELF_INFO yet — retrying appstart on %s (may be repeater/room firmware)...", port)
+        try:
+            retry_evt = await asyncio.wait_for(mc.commands.send_appstart(), timeout=20)
+            if retry_evt and hasattr(retry_evt, "payload") and retry_evt.payload:
+                payload = retry_evt.payload
+                # Filter out library-level timeout markers — not real device data
+                if isinstance(payload, dict) and payload.get("reason") == "no_event_received":
+                    payload = {}
+                self_info = payload or {}
+            if not self_info:
+                self_info = mc.self_info or {}
+        except Exception:
+            self_info = mc.self_info or {}
+
+    # Repeater/Room Server firmware may not send SELF_INFO — that's ok, connection is working.
+    # We proceed regardless; device type will be detected from CLI vars in _push_mc_radio_config().
+    if not self_info:
+        log.info("no SELF_INFO from %s — proceeding as Meshcore device (type TBD from CLI vars)", port)
 
     if self_info:
         register_gateway(self_info, port)
-    else:
-        # No SELF_INFO means this is not a Meshcore device (wrong port — e.g. grabbed Meshtastic radio).
-        # Clear the saved port and signal main() to exclude this port from future autodetect.
-        log.warning("no SELF_INFO received — %s is not a Meshcore device, releasing port", port)
-        try:
-            requests.post(f"{RCP_API}/admin/radio_ports",
-                          json={"meshcore": ""},
-                          headers=_auth_headers(), timeout=3)
-        except Exception:
-            pass
-        try:
-            await mc.disconnect()
-        except Exception:
-            pass
-        return "wrong_device"  # signal to main() to add port to bad_ports
 
     # Push initial radio config and report available ports
     try:
@@ -576,9 +645,68 @@ async def run_agent(port: str) -> None:
         log.warning("initial mc config push error: %r", e)
     _report_available_ports()
 
-    # Subscribe to inbound messages
-    mc.subscribe(EventType.CONTACT_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_dm(mc, evt.payload)))
-    mc.subscribe(EventType.CHANNEL_MSG_RECV, lambda evt: asyncio.ensure_future(ingest_chan_msg(evt.payload)))
+    # Receive incoming messages using background wait_for_event() tasks.
+    # subscribe() callbacks are never called by meshcore-py for runtime unsolicited events;
+    # wait_for_event() is the only pattern confirmed to work (used for SELF_INFO above).
+    _loop = asyncio.get_running_loop()
+
+    async def _dm_recv_loop():
+        while True:
+            try:
+                evt = await asyncio.wait_for(
+                    mc.wait_for_event(EventType.CONTACT_MSG_RECV), timeout=60.0)
+                if evt:
+                    log.info("CONTACT_MSG_RECV: prefix=%s",
+                             (evt.payload or {}).get("pubkey_prefix", "?")[:8])
+                    fut = _loop.run_in_executor(None, ingest_dm, mc, evt.payload or {})
+                    fut.add_done_callback(
+                        lambda f: log.warning("ingest_dm error: %r", f.exception())
+                        if not f.cancelled() and f.exception() else None)
+            except asyncio.TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                log.warning("DM recv loop error: %r", e)
+                await asyncio.sleep(1)
+
+    async def _chan_recv_loop():
+        while True:
+            try:
+                evt = await asyncio.wait_for(
+                    mc.wait_for_event(EventType.CHANNEL_MSG_RECV), timeout=60.0)
+                if evt:
+                    log.info("CHANNEL_MSG_RECV: chan=%s",
+                             (evt.payload or {}).get("channel_idx", "?"))
+                    fut = _loop.run_in_executor(None, ingest_chan_msg, evt.payload or {})
+                    fut.add_done_callback(
+                        lambda f: log.warning("ingest_chan_msg error: %r", f.exception())
+                        if not f.cancelled() and f.exception() else None)
+            except asyncio.TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                log.warning("Chan recv loop error: %r", e)
+                await asyncio.sleep(1)
+
+    _dm_task  = asyncio.create_task(_dm_recv_loop())
+    _chan_task = asyncio.create_task(_chan_recv_loop())
+    log.info("started DM + channel recv tasks")
+
+    # Debug catch-all: log any subscribe-dispatched event that looks like a message.
+    def _dbg_evt(name):
+        def _h(evt):
+            p = getattr(evt, "payload", None) or {}
+            if isinstance(p, dict) and ("text" in p or "pubkey_prefix" in p):
+                log.info("DBG_EVENT %s payload=%s", name, str(p)[:120])
+        return _h
+    for _et in EventType:
+        if _et not in (EventType.NEW_CONTACT, EventType.ADVERTISEMENT, EventType.SELF_INFO):
+            try:
+                mc.subscribe(_et, _dbg_evt(_et.name))
+            except Exception:
+                pass
 
     def _ingest_contact_as_advert(c: dict):
         """Store a contact (from NEW_CONTACT or ADVERTISEMENT refresh) in the advert feed and mesh node table."""
@@ -621,17 +749,18 @@ async def run_agent(port: str) -> None:
         except Exception as exc:
             log.warning("contact advert ingest error: %r", exc)
 
-    # NEW_CONTACT fires when a fresh advert arrives from a node not yet in contacts
-    mc.subscribe(EventType.NEW_CONTACT, lambda evt: _ingest_contact_as_advert(evt.payload or {}))
+    # NEW_CONTACT fires when a fresh advert arrives from a node not yet in contacts.
+    # Use run_in_executor so the blocking HTTP call doesn't starve the RF receive loop.
+    mc.subscribe(EventType.NEW_CONTACT,
+                 lambda evt: _loop.run_in_executor(None, _ingest_contact_as_advert, evt.payload or {}))
 
-    # ADVERTISEMENT fires when an already-known contact re-advertises; payload only has public_key.
-    # Refresh the full contact list and re-ingest so the last_seen time updates.
+    # ADVERTISEMENT fires when an already-known contact re-advertises.
     def _on_readvert(evt):
         try:
             pubkey = (evt.payload or {}).get("public_key", "")
             c = mc.contacts.get(pubkey) or {}
             if c:
-                _ingest_contact_as_advert(c)
+                _loop.run_in_executor(None, _ingest_contact_as_advert, c)
         except Exception as exc:
             log.debug("readvert ingest error: %r", exc)
 
@@ -641,14 +770,20 @@ async def run_agent(port: str) -> None:
     try:
         await mc.commands.get_contacts()
         log.info("contacts loaded: %d", len(mc.contacts))
-        # Seed the MC Chat advert feed with all already-known contacts
-        for c in mc.contacts.values():
-            try:
-                _ingest_contact_as_advert(c)
-            except Exception:
-                pass
+        # Seed the MC Chat advert feed with all already-known contacts (non-blocking)
+        for c in list(mc.contacts.values()):
+            _loop.run_in_executor(None, _ingest_contact_as_advert, c)
     except Exception as exc:
         log.warning("get_contacts error: %r", exc)
+
+    # Start the message pump: library subscribes to MESSAGES_WAITING and
+    # calls get_msg() automatically, which causes CONTACT_MSG_RECV /
+    # CHANNEL_MSG_RECV to be dispatched so our recv tasks below can catch them.
+    try:
+        await mc.start_auto_message_fetching()
+        log.info("auto message fetching started")
+    except Exception as e:
+        log.warning("start_auto_message_fetching error: %r", e)
 
     log.info("starting main loop")
 
@@ -663,7 +798,7 @@ async def run_agent(port: str) -> None:
         now = time.time()
 
         if now - dir_last >= DIR_EVERY:
-            push_contacts(mc)
+            _loop.run_in_executor(None, push_contacts, mc)
             dir_last = now
 
         if now - tel_last >= TEL_EVERY:
@@ -674,12 +809,12 @@ async def run_agent(port: str) -> None:
             tel_last = now
 
         if now - hb_last >= HEARTBEAT_EVERY:
-            ok = http_post("/admin/agent/heartbeat", {"fabric": "meshcore"})
-            log.info("heartbeat -> %s", "ok" if ok else "FAILED")
+            _loop.run_in_executor(None, http_post, "/admin/agent/heartbeat", {"fabric": "meshcore"})
+            log.info("heartbeat queued")
             hb_last = now
 
         if now - ports_report_last >= PORTS_EVERY:
-            _report_available_ports()
+            _loop.run_in_executor(None, _report_available_ports)
             ports_report_last = now
 
         if now - cfg_push_last >= MC_CFG_PUSH_EVERY:
@@ -692,17 +827,17 @@ async def run_agent(port: str) -> None:
         if now - cfg_poll_last >= MC_CFG_POLL_EVERY:
             cfg_poll_last = now
             try:
-                r = http_get("/admin/radio_config/meshcore/pending")
+                r = await _loop.run_in_executor(None, http_get, "/admin/radio_config/meshcore/pending")
                 if r and r.get("pending"):
                     log.info("applying pending meshcore config...")
                     await _apply_mc_radio_config(mc, r["config"], mc.self_info or self_info)
-                    http_delete("/admin/radio_config/meshcore/pending")
+                    await _loop.run_in_executor(None, http_delete, "/admin/radio_config/meshcore/pending")
             except Exception as e:
                 log.warning("mc cfg poll error: %r", e)
 
             # Check for pending one-shot actions (send_advert, etc.)
             try:
-                pa = http_get("/admin/mc/pending")
+                pa = await _loop.run_in_executor(None, http_get, "/admin/mc/pending")
                 if pa and pa.get("actions"):
                     if pa["actions"].get("send_advert"):
                         result = await asyncio.wait_for(mc.commands.send_advert(flood=True), timeout=10)
@@ -710,12 +845,21 @@ async def run_agent(port: str) -> None:
             except Exception as exc:
                 log.warning("mc pending actions error: %r", exc)
 
-        # Reconnect if port assignment changed
+        # Reconnect if port assignment changed — check API directly, don't call
+        # pick_port() which would run _port_exists() on the held-open port
         if now - port_check_last >= 30.0:
-            expected = pick_port()
-            if expected and expected != port:
-                log.info("port assignment changed to %s — reconnecting", expected)
-                break
+            try:
+                _pr = requests.get(f"{RCP_API}/admin/radio_ports",
+                                   headers=_auth_headers(), timeout=3)
+                if _pr.status_code == 200:
+                    _expected = _pr.json().get("ports", {}).get("meshcore", "").strip()
+                    if _expected and _expected.upper() != port.upper():
+                        log.info("port assignment changed to %s — reconnecting", _expected)
+                        _dm_task.cancel()
+                        _chan_task.cancel()
+                        break
+            except Exception:
+                pass
             port_check_last = now
 
         # Drain TX queue
@@ -725,6 +869,10 @@ async def run_agent(port: str) -> None:
             log.warning("TX poll error: %r", exc)
 
         await asyncio.sleep(2)
+
+    # Cancel recv tasks whenever run_agent exits (port change or exception propagation)
+    _dm_task.cancel()
+    _chan_task.cancel()
 
 
 async def main() -> None:

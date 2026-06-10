@@ -32,7 +32,7 @@ services:
       # Port is read from .env — set via the Flash tab → Radio Port Assignment, or leave blank to auto-detect.
       RCP_MESH_PORT: ${RCP_MESH_PORT:-}
       RCP_RECONNECT_SEC: 2.5
-      RCP_HTTP_TIMEOUT: 10.0
+      RCP_HTTP_TIMEOUT: 3.0
       RCP_DIR_EVERY: 15
       RCP_TELEMETRY_EVERY: 15
     volumes:
@@ -55,9 +55,9 @@ services:
       # Port is read from .env — set via the Flash tab → Radio Port Assignment, or leave blank to auto-detect.
       RCP_MC_PORT: ${RCP_MC_PORT:-}
       RCP_MC_RECONNECT_SEC: 5
-      RCP_HTTP_TIMEOUT: 10.0
-      RCP_MC_DIR_EVERY: 30
-      RCP_MC_TEL_EVERY: 30
+      RCP_HTTP_TIMEOUT: 3.0
+      RCP_MC_DIR_EVERY: 120
+      RCP_MC_TEL_EVERY: 120
     volumes:
       - /dev:/dev
 
@@ -76,6 +76,6 @@ services:
       RCP_LXMF_ROOM_ID: ops
       RCP_LXMF_DISPLAY_NAME: RCP Gateway
       RCP_LXMF_IDENTITY_PATH: /data/lxmf.identity
-      RCP_HTTP_TIMEOUT: 10.0
+      RCP_HTTP_TIMEOUT: 3.0
     volumes:
       - ./data:/data

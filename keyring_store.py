@@ -42,12 +42,31 @@ class KeyringRow:
 
 class KeyringStore:
     def __init__(self, path: str = "rcp.db") -> None:
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self._path = path
+        self._local = threading.local()
         self._lock = threading.Lock()
-        self.db.execute("PRAGMA journal_mode=WAL;")
-        self.db.execute("PRAGMA synchronous=NORMAL;")
-        self.db.executescript(SCHEMA)
-        self.db.commit()
+        # Initialise schema once on the main thread
+        _init = sqlite3.connect(path)
+        _init.execute("PRAGMA journal_mode=WAL;")
+        _init.execute("PRAGMA synchronous=NORMAL;")
+        _init.execute("PRAGMA busy_timeout=5000;")
+        _init.executescript(SCHEMA)
+        _init.commit()
+        _init.close()
+
+    def _conn(self) -> sqlite3.Connection:
+        """Return a per-thread SQLite connection (avoids cross-thread transaction errors)."""
+        if not hasattr(self._local, "db"):
+            conn = sqlite3.connect(self._path, check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            self._local.db = conn
+        return self._local.db
+
+    @property
+    def db(self) -> sqlite3.Connection:
+        return self._conn()
 
     def ingest_kam_bytes(self, blob: bytes, *, now: Optional[int] = None) -> Tuple[bool, str, Optional[bytes]]:
         nowi = int(time.time()) if now is None else int(now)

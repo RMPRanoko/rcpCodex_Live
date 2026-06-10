@@ -120,6 +120,7 @@ UI_HTML = r"""<!doctype html>
     <button class="main-tab" data-tab="rooms">Rooms</button>
     <button class="main-tab" data-tab="flash">⚡ Flash</button>
     <button class="main-tab" data-tab="radio">⚙ Radio</button>
+    <button class="main-tab" data-tab="global-map">🌍 Global Map</button>
   </nav>
 
 <!-- ── DASHBOARD ─────────────────────────────────── -->
@@ -201,7 +202,13 @@ UI_HTML = r"""<!doctype html>
       <div class="card">
         <h2>Subjects</h2>
         <div id="trustTierSummary" style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap;"></div>
-        <div class="muted" style="margin-bottom:8px;">Identity / trust subjects. Falls back to live nodes when trust data is not yet present.</div>
+        <div style="background:#1a1a0a; border:1px solid #3a3a0a; border-radius:6px; padding:8px 12px; margin-bottom:10px; font-size:11px; color:#aaa; line-height:1.5;">
+          <strong style="color:#f59e0b;">How trust works:</strong>
+          Scores here are synthesized from node connectivity until you issue explicit assertions.
+          To vouch for or warn about a node, click it in the <strong>Nodes</strong> tab or <strong>Global Map</strong> and use the
+          <strong style="color:#7fff7f;">✓ Vouch</strong> / <strong style="color:#ef4444;">⚠ Warn</strong> buttons.
+          Signed TAMs are pushed to the relay and visible to all federation instances.
+        </div>
   <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
     <input id="q" placeholder="Search (id, label, zone)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
         <select id="sort" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
@@ -396,9 +403,10 @@ UI_HTML = r"""<!doctype html>
       <p id="mc-join-name" style="color:#aaa; font-size:13px; margin:0 0 12px;"></p>
       <label style="font-size:12px; color:#888;">Password</label>
       <input id="mc-join-pw" value="hello" style="display:block; width:100%; margin:4px 0 16px; padding:8px; background:#0d0d1a; border:1px solid #444; border-radius:6px; color:#e0e0e0; font-size:13px; box-sizing:border-box;" />
+      <div id="mc-join-status" style="min-height:18px; font-size:12px; margin-bottom:10px;"></div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
         <button class="btn" onclick="mcJoinCancel()">Cancel</button>
-        <button class="btn" style="background:#1a4a2a; color:#7fff7f;" onclick="mcJoinConfirm()">Connect →</button>
+        <button id="mc-join-confirm-btn" class="btn" style="background:#1a4a2a; color:#7fff7f;" onclick="mcJoinConfirm()">Connect →</button>
       </div>
     </div>
   </div>
@@ -456,6 +464,15 @@ UI_HTML = r"""<!doctype html>
           <div class="muted" style="font-size:11px; margin-bottom:3px;">Meshcore Port</div>
           <input id="rp_meshcore" placeholder="/dev/serial/by-id/…" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
         </div>
+      </div>
+      <div style="margin-bottom:8px;">
+        <div class="muted" style="font-size:11px; margin-bottom:3px;">Meshcore Device Type</div>
+        <select id="rp_mc_type" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+          <option value="1">📡 Companion (CLI) — default</option>
+          <option value="2">🔁 Repeater</option>
+          <option value="3">🏠 Room Server</option>
+        </select>
+        <span class="muted" style="font-size:11px; margin-left:8px;">Required for Repeater/Room Server — firmware doesn't auto-report type.</span>
       </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
         <button id="rp_scan_btn" class="btn" style="white-space:nowrap;">🔍 Scan Ports</button>
@@ -787,12 +804,41 @@ UI_HTML = r"""<!doctype html>
           <button class="btn" id="mc_save_btn" style="font-size:12px; background:#1a1a2e; color:white; border-color:#1a1a2e;">💾 Save Changes</button>
         </div>
       </div>
+      <!-- Device type banners — shown based on adv_type -->
+      <div id="mc-banner-repeater" style="display:none; background:#1a2a1a; border:1px solid #2a5a2a; border-radius:8px; padding:10px 14px; margin-bottom:14px; display:none;">
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+          <span style="font-size:20px;">🔁</span>
+          <div>
+            <div style="font-weight:600; color:#7fff7f; font-size:13px;">Repeater Mode</div>
+            <div class="muted" style="font-size:11px;">Forwards mesh traffic — no DMs or contact directory.</div>
+          </div>
+          <div style="margin-left:auto; text-align:right; font-size:11px; display:flex; gap:16px;">
+            <span class="muted">Airtime factor: <strong id="mc_rep_airtime" style="color:#e0e0e0;">—</strong></span>
+            <span class="muted">RX delay: <strong id="mc_rep_rxdelay" style="color:#e0e0e0;">—</strong> ms</span>
+          </div>
+        </div>
+      </div>
+      <div id="mc-banner-room" style="display:none; background:#1a1a2a; border:1px solid #2a2a5a; border-radius:8px; padding:10px 14px; margin-bottom:14px;">
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+          <span style="font-size:20px;">🏠</span>
+          <div>
+            <div style="font-weight:600; color:#818cf8; font-size:13px;">Room Server Mode</div>
+            <div class="muted" style="font-size:11px;">Message gateway — clients connect via login. Manage rooms and passwords below.</div>
+          </div>
+          <div id="mc-room-client-count" style="margin-left:auto; font-size:11px; color:#818cf8;">— clients</div>
+        </div>
+      </div>
+
       <!-- Meshcore Sub-tabs -->
-      <div style="display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap;">
+      <div id="mc-subtab-nav" style="display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap;">
         <button class="mc-sub-tab active" data-mctab="identity">👤 Identity</button>
         <button class="mc-sub-tab" data-mctab="radio">📡 Radio</button>
         <button class="mc-sub-tab" data-mctab="routing">🔀 Routing</button>
         <button class="mc-sub-tab" data-mctab="device">🖥 Device</button>
+        <!-- Room Server only tabs -->
+        <button class="mc-sub-tab mc-room-tab" data-mctab="room-settings" style="display:none; background:#1a1a3a; color:#818cf8; border-color:#2a2a5a;">🔑 Room Settings</button>
+        <button class="mc-sub-tab mc-room-tab" data-mctab="room-clients"   style="display:none; background:#1a1a3a; color:#818cf8; border-color:#2a2a5a;">👥 Clients</button>
+        <button class="mc-sub-tab mc-room-tab" data-mctab="room-messages"  style="display:none; background:#1a1a3a; color:#818cf8; border-color:#2a2a5a;">💬 Messages</button>
       </div>
 
       <!-- Identity sub-panel -->
@@ -1008,10 +1054,142 @@ UI_HTML = r"""<!doctype html>
         </div>
       </div><!-- /mc-sub-device -->
 
+      <!-- Room Settings sub-panel (adv_type=3 only) -->
+      <div id="mc-sub-room-settings" style="display:none;">
+        <div class="rc-section">
+          <div class="rc-section-title">Room Passwords</div>
+          <div class="rc-row">
+            <label>Guest Password</label>
+            <input type="text" id="mc_room_password" class="rc-input" placeholder="e.g. hello" />
+            <span class="muted" style="font-size:11px; margin-left:6px;">Default: hello</span>
+          </div>
+          <div class="rc-row">
+            <label>Admin Password</label>
+            <input type="text" id="mc_admin_password" class="rc-input" placeholder="e.g. password" />
+            <span class="muted" style="font-size:11px; margin-left:6px;">Full control access</span>
+          </div>
+        </div>
+        <div class="rc-section">
+          <div class="rc-section-title">Access Control</div>
+          <div class="rc-row">
+            <label>Allow Read-Only</label>
+            <label class="toggle"><input type="checkbox" id="mc_allow_read_only2"><span class="slider"></span></label>
+            <span class="muted" style="font-size:11px; margin-left:6px;">Guests can read without logging in</span>
+          </div>
+        </div>
+      </div><!-- /mc-sub-room-settings -->
+
+      <!-- Clients sub-panel (adv_type=3 only) -->
+      <div id="mc-sub-room-clients" style="display:none;">
+        <div class="card" style="margin-top:0;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+            <div class="card-title" style="margin:0;">Connected Clients</div>
+            <button class="btn" style="font-size:11px;" onclick="refreshMcRoomClients()">🔄 Refresh</button>
+          </div>
+          <div id="mc-clients-list">
+            <span class="muted" style="font-size:12px;">Loading…</span>
+          </div>
+        </div>
+      </div><!-- /mc-sub-room-clients -->
+
+      <!-- Messages sub-panel (adv_type=3 only) -->
+      <div id="mc-sub-room-messages" style="display:none;">
+        <div class="card" style="margin-top:0;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+            <div class="card-title" style="margin:0;">Recent Routed Messages</div>
+            <button class="btn" style="font-size:11px;" onclick="refreshMcRoomMessages()">🔄 Refresh</button>
+          </div>
+          <div id="mc-messages-feed" style="max-height:400px; overflow-y:auto;">
+            <span class="muted" style="font-size:12px;">Loading…</span>
+          </div>
+        </div>
+      </div><!-- /mc-sub-room-messages -->
+
     </div><!-- /rc-fab-meshcore -->
 
   </div><!-- /card -->
 </div><!-- /panel-radio -->
+
+<!-- ── GLOBAL MAP ──────────────────────────────── -->
+<div class="main-panel" id="panel-global-map" style="display:none; margin-top:12px;">
+  <div class="card">
+    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+      <div>
+        <h2 style="margin:0 0 3px 0;">🌍 Global Mesh Map</h2>
+        <div class="muted" id="gmap_status" style="font-size:11px;">Node sightings from all federation instances.</div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <select id="gmap_hours" style="padding:5px 8px; border-radius:6px; border:1px solid #333; background:#0d0d1a; color:#e0e0e0; font-size:12px;">
+          <option value="1">Last 1h</option>
+          <option value="6">Last 6h</option>
+          <option value="24" selected>Last 24h</option>
+          <option value="72">Last 3d</option>
+          <option value="168">Last 7d</option>
+        </select>
+        <select id="gmap_fabric" style="padding:5px 8px; border-radius:6px; border:1px solid #333; background:#0d0d1a; color:#e0e0e0; font-size:12px;">
+          <option value="">All fabrics</option>
+          <option value="meshtastic">Meshtastic</option>
+          <option value="meshcore">Meshcore</option>
+          <option value="lxmf">LXMF</option>
+        </select>
+        <button class="btn" onclick="refreshGlobalMap()" style="font-size:12px;">🔄 Refresh</button>
+      </div>
+    </div>
+    <div id="global-map-container" style="height:520px; border-radius:8px; overflow:hidden; background:#0a0a14; position:relative;">
+      <div id="global-map" style="height:100%; width:100%;"></div>
+      <div id="gmap_overlay" style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(10,10,20,0.8); color:#888; font-size:13px; pointer-events:none;">
+        Loading global map…
+      </div>
+    </div>
+    <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:10px;">
+      <div id="gmap_legend" style="display:flex; gap:16px; flex-wrap:wrap; font-size:11px; color:#888;">
+        <span><span style="color:#60a5fa;">●</span> Meshtastic</span>
+        <span><span style="color:#7fff7f;">●</span> Meshcore</span>
+        <span><span style="color:#c084fc;">●</span> LXMF/Reticulum</span>
+        <span><span style="color:#f59e0b;">●</span> Other</span>
+      </div>
+      <div style="display:flex; gap:12px; flex-wrap:wrap; font-size:11px; color:#888; align-items:center;">
+        <span style="font-weight:600;">Ring = Trust:</span>
+        <span style="color:#7fff7f;">● TRUSTED</span>
+        <span style="color:#f59e0b;">● NEUTRAL</span>
+        <span style="color:#ef4444;">● FLAGGED</span>
+        <span style="color:#888;">● UNKNOWN</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-GPS node directory -->
+  <div id="gmap-no-gps-section" style="display:none; margin-top:12px;">
+    <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+      <span class="muted" style="font-size:12px;" id="gmap-no-gps-count"></span>
+    </div>
+    <details>
+      <summary style="cursor:pointer; font-size:12px; color:#888; user-select:none;">Show nodes without GPS coordinates</summary>
+      <div id="gmap-no-gps-list" style="margin-top:8px; max-height:200px; overflow-y:auto;"></div>
+    </details>
+  </div>
+
+  <!-- Trust action modal -->
+  <div id="gmap-trust-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:3000; align-items:center; justify-content:center;">
+    <div style="background:#1a1a2e; border:1px solid #333; border-radius:12px; padding:24px; min-width:320px; max-width:440px;">
+      <h3 id="gmap-trust-title" style="margin:0 0 6px; font-size:16px;"></h3>
+      <div class="muted" style="font-size:11px; margin-bottom:14px;">Node: <code id="gmap-trust-node"></code></div>
+      <label style="font-size:12px; color:#888;">Confidence: <strong id="gmap-trust-conf-display">75</strong></label>
+      <input type="range" id="gmap-trust-confidence" min="10" max="100" value="75"
+             style="display:block; width:100%; margin:4px 0 14px;"
+             oninput="document.getElementById('gmap-trust-conf-display').textContent=this.value">
+      <label style="font-size:12px; color:#888;">Note (optional, max 80 chars)</label>
+      <input type="text" id="gmap-trust-note" maxlength="80"
+             placeholder="Reason for this assertion…"
+             style="display:block; width:100%; margin:4px 0 16px; padding:8px; background:#0d0d1a; border:1px solid #444; border-radius:6px; color:#e0e0e0; font-size:13px; box-sizing:border-box;">
+      <div class="muted" style="font-size:10px; margin-bottom:14px;">Scope: Regional (pushed to relay). Expires in 30 days. Rate limited: max 1 per node per 24h, max 10 total per 24h.</div>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="btn" onclick="gmapTrustCancel()">Cancel</button>
+        <button id="gmap-trust-confirm-btn" class="btn" style="background:#1a3a1a; color:#7fff7f;" onclick="gmapTrustConfirm()">Issue →</button>
+      </div>
+    </div>
+  </div>
+</div><!-- /panel-global-map -->
 
 <script>
 const API = location.origin;
@@ -2949,8 +3127,11 @@ function mcJoinRoom(contactKey, name) {
   _mcJoinKey = contactKey;
   document.getElementById("mc-join-name").textContent = `Connect to: ${name}`;
   document.getElementById("mc-join-pw").value = "hello";
-  const modal = document.getElementById("mc-join-modal");
-  modal.style.display = "flex";
+  document.getElementById("mc-join-status").textContent = "";
+  document.getElementById("mc-join-status").style.color = "#aaa";
+  const btn = document.getElementById("mc-join-confirm-btn");
+  if (btn) { btn.textContent = "Connect →"; btn.disabled = false; }
+  document.getElementById("mc-join-modal").style.display = "flex";
 }
 
 function mcJoinCancel() {
@@ -2958,15 +3139,56 @@ function mcJoinCancel() {
 }
 
 async function mcJoinConfirm() {
-  const pw = document.getElementById("mc-join-pw").value.trim() || "hello";
-  document.getElementById("mc-join-modal").style.display = "none";
+  const pw     = document.getElementById("mc-join-pw").value.trim() || "hello";
+  const status = document.getElementById("mc-join-status");
+  const btn    = document.getElementById("mc-join-confirm-btn");
+  if (btn) { btn.textContent = "Joining…"; btn.disabled = true; }
+  if (status) status.textContent = "";
   try {
-    await fetch(API + "/admin/mc/room_join", {
+    const r = await fetch(API + "/admin/mc/room_join", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({contact_key: _mcJoinKey, password: pw}),
-    });
-  } catch(e) {}
+    }).then(r => r.json());
+    if (r.ok) {
+      // Room server firmware doesn't send an explicit login confirmation —
+      // open the DM room immediately so messages can be sent/received
+      const roomId = "dm_mc_" + _mcJoinKey.slice(0, 12);
+      try {
+        await fetch(API + "/rooms", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            room_id: roomId,
+            name: "Room: " + (document.getElementById("mc-join-name")?.textContent?.replace("Connect to: ", "") || _mcJoinKey.slice(0,8)),
+            vis: "private",
+            routes: [{fabric: "meshcore", selector: "dest:" + _mcJoinKey, meta: {}, enabled: true}]
+          })
+        });
+      } catch(e) {}
+      document.getElementById("mc-join-modal").style.display = "none";
+      // Switch to Rooms tab and open the room
+      document.querySelector(".main-tab[data-tab='rooms']")?.click();
+      await new Promise(r => setTimeout(r, 150));
+      await refreshRooms();
+      ROOM_SELECTED = roomId;
+      await openRoom(roomId);
+      renderRooms();
+    } else {
+      if (status) {
+        status.style.color = "#ef4444";
+        if (r.error === "room_server_not_in_contacts") {
+          status.textContent = "⚠️ Room server not in your radio's contact list yet. Wait for it to advertise, then retry.";
+        } else {
+          status.textContent = "⚠️ " + (r.error || "Failed to queue login");
+        }
+      }
+      if (btn) { btn.textContent = "Connect →"; btn.disabled = false; }
+    }
+  } catch(e) {
+    if (status) { status.style.color = "#ef4444"; status.textContent = "Error: " + e; }
+    if (btn) { btn.textContent = "Connect →"; btn.disabled = false; }
+  }
 }
 
 function mcOpenNewDM() {
@@ -3968,6 +4190,9 @@ document.querySelectorAll(".main-tab").forEach(btn => {
       // also pre-fetch meshcore config so switching fabric is instant
       mcLoadConfig && mcLoadConfig();
     }
+    if (tab === "global-map") {
+      setTimeout(() => { _initGlobalMap(); refreshGlobalMap(); }, 50);
+    }
   });
 });
 
@@ -4048,6 +4273,9 @@ function rpRenderPorts(ports, assignedMesh, assignedMc) {
       const mc   = d.ports.meshcore   || "";
       document.getElementById("rp_meshtastic").value = mesh;
       document.getElementById("rp_meshcore").value   = mc;
+      const mcType = d.ports.meshcore_type || 1;
+      const mcTypeSel = document.getElementById("rp_mc_type");
+      if (mcTypeSel) mcTypeSel.value = String(mcType);
       // If agent already reported available ports, show them automatically
       if (d.available_ports && d.available_ports.length) {
         rpRenderPorts(d.available_ports, mesh, mc);
@@ -4113,7 +4341,8 @@ document.getElementById("rp_save_btn")?.addEventListener("click", async () => {
     const d = await fetch(API + "/admin/radio_ports", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({meshcore: mc, meshtastic: mesh}),
+      body: JSON.stringify({meshcore: mc, meshtastic: mesh,
+        meshcore_type: parseInt(document.getElementById("rp_mc_type")?.value || "1")}),
     }).then(r => r.json());
     status.textContent = d.ok ? "✅ Saved — agents will switch to the new ports within a few seconds." : "Error: " + (d.error || "unknown");
   } catch(e) { status.textContent = "Error: " + e.message; }
@@ -4761,18 +4990,21 @@ document.querySelectorAll(".radio-fab-btn").forEach(btn => {
 });
 
 // ===== Meshcore sub-tab switching =====
+const _MC_ALL_PANELS = ["identity","radio","routing","device","room-settings","room-clients","room-messages"];
 document.querySelectorAll(".mc-sub-tab").forEach(btn => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".mc-sub-tab").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
-    ["identity", "radio", "routing", "device"].forEach(t => {
+    const target = btn.dataset.mctab;
+    _MC_ALL_PANELS.forEach(t => {
       const el = document.getElementById("mc-sub-" + t);
-      if (el) el.style.display = (t === btn.dataset.mctab) ? "" : "none";
+      if (el) el.style.display = (t === target) ? "" : "none";
     });
-    // Leaflet needs invalidateSize when its container becomes visible
-    if (btn.dataset.mctab === "identity" && _mcPosMap) {
+    if (target === "identity" && _mcPosMap) {
       setTimeout(() => _mcPosMap.invalidateSize(), 50);
     }
+    if (target === "room-clients")  refreshMcRoomClients();
+    if (target === "room-messages") refreshMcRoomMessages();
   });
 });
 
@@ -4876,7 +5108,34 @@ async function mcLoadConfig() {
     if (el("mc_adv_loc")) el("mc_adv_loc").checked = !!(id.adv_loc_policy);
 
     // Show/hide type-specific sections
-    const isRoom   = id.adv_type === 3;
+    const advTypeNum = Number(id.adv_type ?? 1);
+    const isCompanion = advTypeNum === 1 || advTypeNum === 0;
+    const isRepeater  = advTypeNum === 2;
+    const isRoom      = advTypeNum === 3;
+
+    // Device type banners
+    const repBanner  = document.getElementById("mc-banner-repeater");
+    const roomBanner = document.getElementById("mc-banner-room");
+    if (repBanner)  repBanner.style.display  = isRepeater ? "" : "none";
+    if (roomBanner) roomBanner.style.display = isRoom     ? "" : "none";
+
+    // Repeater stats populated after adv is declared below
+
+    // Sub-tab visibility: hide identity/device for repeater; show room tabs for room server
+    const identityTab = document.querySelector('.mc-sub-tab[data-mctab="identity"]');
+    const deviceTab   = document.querySelector('.mc-sub-tab[data-mctab="device"]');
+    if (identityTab) identityTab.style.display = isRepeater ? "none" : "";
+    if (deviceTab)   deviceTab.style.display   = isRepeater ? "none" : "";
+    document.querySelectorAll(".mc-room-tab").forEach(t => t.style.display = isRoom ? "" : "none");
+
+    // If repeater and identity tab is active, switch to radio tab
+    if (isRepeater) {
+      const activeTab = document.querySelector('.mc-sub-tab.active');
+      if (!activeTab || activeTab.dataset.mctab === "identity" || activeTab.dataset.mctab === "device") {
+        document.querySelector('.mc-sub-tab[data-mctab="radio"]')?.click();
+      }
+    }
+
     document.querySelectorAll(".mc-room-only").forEach(e => e.style.display = isRoom ? "" : "none");
 
     // Radio
@@ -4891,6 +5150,11 @@ async function mcLoadConfig() {
 
     // Advanced (binary protocol fields)
     const adv = cfg.advanced || {};
+    // Repeater stats (needs adv to be declared first)
+    if (isRepeater) {
+      if (el("mc_rep_airtime")) el("mc_rep_airtime").textContent = (adv.airtime_factor != null) ? adv.airtime_factor : "—";
+      if (el("mc_rep_rxdelay")) el("mc_rep_rxdelay").textContent = (adv.rx_delay != null) ? adv.rx_delay : "—";
+    }
     if (el("mc_multi_acks"))     el("mc_multi_acks").checked     = !!(adv.multi_acks);
     if (el("mc_path_hash_mode")) el("mc_path_hash_mode").value   = String(adv.path_hash_mode ?? 0);
     if (el("mc_manual_add"))     el("mc_manual_add").checked     = !!(adv.manual_add_contacts);
@@ -4912,6 +5176,14 @@ async function mcLoadConfig() {
     const hasBridge = cv["bridge.type"] && cv["bridge.type"] !== "none";
     document.querySelectorAll(".mc-bridge-only").forEach(e => e.style.display = hasBridge ? "" : "none");
     if (el("mc_bridge_enabled"))      el("mc_bridge_enabled").checked      = cv["bridge.enabled"] === "on";
+
+    // Room server-specific fields
+    if (el("mc_room_password"))  el("mc_room_password").value   = cv["room.password"]   || cv["password"]       || "";
+    if (el("mc_admin_password")) el("mc_admin_password").value  = cv["admin.password"]  || cv["room.admin"]     || "";
+    if (el("mc_allow_read_only2")) el("mc_allow_read_only2").checked = cv["allow.read.only"] === "on";
+
+    // If room server, trigger a client count refresh
+    if (isRoom) refreshMcRoomClients();
 
     // Init position map after panel is visible
     setTimeout(() => mcInitPosMap(lat, lon), 50);
@@ -4947,8 +5219,13 @@ document.getElementById("mc_save_btn")?.addEventListener("click", async () => {
   addCli("advert.interval",        "mc_advert_interval",       v => parseInt(v));
   addCli("flood.advert.interval",  "mc_flood_advert_interval", v => parseInt(v));
   cli_vars["powersaving"]      = el("mc_powersaving")?.checked     ? "on" : "off";
-  cli_vars["allow.read.only"]  = el("mc_allow_read_only")?.checked ? "on" : "off";
+  cli_vars["allow.read.only"]  = (el("mc_allow_read_only")?.checked || el("mc_allow_read_only2")?.checked) ? "on" : "off";
   cli_vars["bridge.enabled"]   = el("mc_bridge_enabled")?.checked  ? "on" : "off";
+  // Room server passwords (only sent if filled in)
+  const roomPw  = (el("mc_room_password")?.value  || "").trim();
+  const adminPw = (el("mc_admin_password")?.value || "").trim();
+  if (roomPw)  cli_vars["room.password"]  = roomPw;
+  if (adminPw) cli_vars["admin.password"] = adminPw;
 
   const payload = {
     identity: {
@@ -4992,6 +5269,250 @@ document.getElementById("mc_save_btn")?.addEventListener("click", async () => {
     mcSetStatus("Error: " + e, "#cc4444");
   }
 });
+
+// ── Room Server: Clients ──────────────────────────────────────────────────────
+
+async function refreshMcRoomClients() {
+  try {
+    const d = await fetch(API + "/mesh/nodes?fabric=meshcore&limit=100").then(r => r.json());
+    const nodes = d.items || [];
+    const host  = document.getElementById("mc-clients-list");
+    const badge = document.getElementById("mc-room-client-count");
+    if (badge) badge.textContent = nodes.length ? `${nodes.length} contact${nodes.length !== 1 ? "s" : ""}` : "0 contacts";
+    if (!host) return;
+    if (!nodes.length) {
+      host.innerHTML = `<span class="muted" style="font-size:12px;">No contacts connected yet. Send an advert to announce the room server.</span>`;
+      return;
+    }
+    const now_s = Math.floor(Date.now() / 1000);
+    host.innerHTML = nodes.map(n => {
+      const name = esc(n.long_name || n.short_name || n.node_id?.slice(0,12) || "?");
+      const hw   = (n.hw_model || "").replace("meshcore/","").replace("MC-type","type ");
+      const ago_ = n.last_heard_ts ? ago(n.last_heard_ts, now_s) + " ago" : "?";
+      return `<div style="display:flex; align-items:center; gap:10px; padding:6px 0; border-bottom:1px solid #1a1a2a;">
+        <span style="font-weight:600; color:#818cf8; min-width:120px;">${name}</span>
+        <span class="badge" style="font-size:10px; color:#818cf8; border-color:#2a2a5a;">${esc(hw)}</span>
+        <span class="muted" style="font-size:11px;">${esc(n.node_id?.slice(0,16) || "")}</span>
+        <span class="muted" style="font-size:11px; margin-left:auto;">${ago_}</span>
+      </div>`;
+    }).join("");
+  } catch(e) { console.warn("refreshMcRoomClients error", e); }
+}
+
+async function refreshMcRoomMessages() {
+  try {
+    const d = await fetch(API + "/rooms/ops/messages?limit=50").then(r => r.json());
+    const items = d.items || [];
+    const host  = document.getElementById("mc-messages-feed");
+    if (!host) return;
+    if (!items.length) {
+      host.innerHTML = `<span class="muted" style="font-size:12px;">No messages routed yet.</span>`;
+      return;
+    }
+    host.innerHTML = items.map(m => {
+      const who  = esc(m.src?.slice(0,12) || "?");
+      const body = esc(m.body || "");
+      const when = tsToLocal(m.ts);
+      return `<div style="padding:5px 0; border-bottom:1px solid #1a1a2a;">
+        <div class="muted" style="font-size:10px;">${who} · ${when}</div>
+        <div style="font-size:12px; margin-top:2px;">${body}</div>
+      </div>`;
+    }).reverse().join("");
+    host.scrollTop = host.scrollHeight;
+  } catch(e) { console.warn("refreshMcRoomMessages error", e); }
+}
+
+// ── Global Map ────────────────────────────────────────────────────────────────
+
+let _globalMap     = null;
+let _globalLayer   = null;
+let _globalMarkers = [];
+
+function _initGlobalMap() {
+  if (_globalMap) return;
+  const el = document.getElementById("global-map");
+  if (!el || typeof L === "undefined") return;
+  _globalMap   = L.map("global-map", {zoomControl: true}).setView([20, 0], 2);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "© OpenStreetMap contributors", maxZoom: 18,
+  }).addTo(_globalMap);
+  _globalLayer = L.layerGroup().addTo(_globalMap);
+}
+
+const _GMAP_COLORS = {
+  meshtastic: "#60a5fa",
+  meshcore:   "#7fff7f",
+  lxmf:       "#c084fc",
+  reticulum:  "#c084fc",
+};
+
+async function refreshGlobalMap() {
+  _initGlobalMap();
+  if (!_globalMap) return;
+  const hours   = document.getElementById("gmap_hours")?.value  || "24";
+  const fabric  = document.getElementById("gmap_fabric")?.value || "";
+  const overlay = document.getElementById("gmap_overlay");
+  const status  = document.getElementById("gmap_status");
+  if (overlay) overlay.style.display = "flex";
+  if (status)  status.textContent = "Fetching from relay…";
+  try {
+    const d = await fetch(`${API}/rcp/global_map?since_hours=${hours}`).then(r => r.json());
+    if (overlay) overlay.style.display = "none";
+    if (!d.ok && d.error === "relay_not_configured") {
+      if (status) status.textContent = "Relay not configured — set relay URL in Federation settings.";
+      return;
+    }
+    let nodes = (d.nodes || []);
+    if (fabric) nodes = nodes.filter(n => (n.fabric||"").toLowerCase() === fabric);
+    const gps = nodes.filter(n => n.lat && n.lon && Math.abs(n.lat) > 0.001);
+    if (status) status.textContent =
+      `${nodes.length} node${nodes.length !== 1 ? "s" : ""} seen in last ${hours}h` +
+      (gps.length !== nodes.length ? ` · ${gps.length} with GPS` : "") +
+      (d.relay_url ? ` · ${d.relay_url}` : "");
+
+    const _TRUST_COLORS = {TRUSTED:"#7fff7f", FLAGGED:"#ef4444", NEUTRAL:"#f59e0b", UNKNOWN:"#888"};
+    _globalLayer.clearLayers();
+    const bounds = [];
+    const now_s  = Math.floor(Date.now() / 1000);
+    for (const n of gps) {
+      const fabricColor  = _GMAP_COLORS[(n.fabric||"").toLowerCase()] || "#f59e0b";
+      const trustStatus  = n.trust_status || "UNKNOWN";
+      const trustColor   = _TRUST_COLORS[trustStatus];
+      const ageMin  = n.last_seen_ts ? Math.round((now_s - n.last_seen_ts) / 60) : null;
+      const ageTxt  = ageMin != null ? (ageMin < 60 ? `${ageMin}m ago` : `${Math.round(ageMin/60)}h ago`) : "?";
+      const label   = esc(n.name || n.node_id?.slice(0,12) || "?");
+      const nodeId  = n.node_id || "";
+      // Ring color = trust status; fill = fabric
+      const marker  = L.circleMarker([n.lat, n.lon], {
+        radius: 7, color: trustColor, weight: 3, fillColor: fabricColor, fillOpacity: 0.85,
+      }).bindPopup(`<div style="font-size:12px; min-width:180px; font-family:monospace;">
+        <strong style="color:#e0e0e0;">${label}</strong>
+        <span style="color:${fabricColor}; margin-left:6px; font-size:10px;">${esc(n.fabric||"")}</span><br>
+        <span style="color:${trustColor}; font-weight:600;">${trustStatus}</span>
+        ${n.vouch_count ? `<span style="color:#888; font-size:10px;"> · ${n.vouch_count} vouch${n.vouch_count>1?"es":""}</span>` : ""}
+        ${n.warn_count  ? `<span style="color:#ef4444; font-size:10px;"> · ⚠ ${n.warn_count} warn${n.warn_count>1?"s":""}</span>` : ""}
+        <br><span style="color:#666; font-size:10px;">Last seen: ${ageTxt} · ${n.reporter_count||0} reporter${(n.reporter_count||0)!==1?"s":""}</span>
+        ${n.lat && n.lon ? `<br><span style="color:#555; font-size:9px;">${n.lat.toFixed(5)}, ${n.lon.toFixed(5)}</span>` : ""}
+        <div style="margin-top:8px; display:flex; gap:6px;">
+          <button onclick="gmapVouch('${nodeId}')" style="flex:1; padding:4px; background:#1a3a1a; color:#7fff7f; border:1px solid #2a5a2a; border-radius:4px; cursor:pointer; font-size:11px;">✓ Vouch</button>
+          <button onclick="gmapWarn('${nodeId}')"  style="flex:1; padding:4px; background:#3a1a1a; color:#ef4444; border:1px solid #5a2a2a; border-radius:4px; cursor:pointer; font-size:11px;">⚠ Warn</button>
+        </div>
+      </div>`);
+      _globalLayer.addLayer(marker);
+      bounds.push([n.lat, n.lon]);
+    }
+    if (bounds.length > 0) {
+      _globalMap.fitBounds(bounds, {padding: [30, 30], maxZoom: 10});
+    }
+
+    // Non-GPS directory
+    const noGps   = nodes.filter(n => !n.lat || !n.lon || Math.abs(n.lat) < 0.001);
+    const ngSection = document.getElementById("gmap-no-gps-section");
+    const ngCount   = document.getElementById("gmap-no-gps-count");
+    const ngList    = document.getElementById("gmap-no-gps-list");
+    if (ngSection) ngSection.style.display = noGps.length ? "" : "none";
+    if (ngCount)   ngCount.textContent = `+ ${noGps.length} node${noGps.length !== 1 ? "s" : ""} without GPS coordinates`;
+    if (ngList && noGps.length) {
+      const now_s2 = Math.floor(Date.now() / 1000);
+      ngList.innerHTML = noGps.map(n => {
+        const name2  = esc(n.name || n.node_id?.slice(0,12) || "?");
+        const color2 = _GMAP_COLORS[(n.fabric||"").toLowerCase()] || "#f59e0b";
+        const ago2   = n.last_seen_ts ? ago(n.last_seen_ts, now_s2) + " ago" : "?";
+        const trust2 = n.trust_status || "UNKNOWN";
+        const tc2    = (_TRUST_COLORS||{})[trust2] || "#888";
+        return `<div style="display:flex;gap:10px;align-items:center;padding:5px 0;border-bottom:1px solid #1a1a2a;">
+          <span style="color:${color2};font-weight:600;min-width:110px;">${name2}</span>
+          <span class="badge" style="font-size:10px;color:${color2};border-color:${color2}44;">${esc(n.fabric||"")}</span>
+          <span style="color:${tc2};font-size:10px;">${trust2}</span>
+          <span class="muted" style="font-size:11px;margin-left:auto;">${ago2}</span>
+        </div>`;
+      }).join("");
+    }
+
+    if (gps.length === 0 && nodes.length > 0) {
+      if (status) status.textContent += " — none have GPS coordinates";
+    }
+  } catch(e) {
+    if (overlay) overlay.style.display = "none";
+    if (status) status.textContent = "Error: " + e;
+  }
+}
+
+// ── Global Map: Trust actions ─────────────────────────────────────────────────
+
+let _gmapTrustNodeId   = "";
+let _gmapTrustClaimType = 0;
+
+function gmapVouch(nodeId) {
+  _gmapTrustNodeId    = nodeId;
+  _gmapTrustClaimType = 0;
+  _openTrustModal("VOUCH", nodeId);
+}
+function gmapWarn(nodeId) {
+  _gmapTrustNodeId    = nodeId;
+  _gmapTrustClaimType = 5;
+  _openTrustModal("WARN", nodeId);
+}
+
+function _openTrustModal(action, nodeId) {
+  const modal = document.getElementById("gmap-trust-modal");
+  if (!modal) return;
+  const isWarn = action === "WARN";
+  document.getElementById("gmap-trust-title").textContent = isWarn ? "⚠ Issue Warning" : "✓ Issue Vouch";
+  document.getElementById("gmap-trust-title").style.color  = isWarn ? "#ef4444" : "#7fff7f";
+  document.getElementById("gmap-trust-node").textContent   = nodeId.slice(0,16) + "…";
+  document.getElementById("gmap-trust-note").value         = "";
+  document.getElementById("gmap-trust-confidence").value   = isWarn ? "80" : "75";
+  document.getElementById("gmap-trust-conf-display").textContent = isWarn ? "80" : "75";
+  modal.style.display = "flex";
+}
+
+function gmapTrustCancel() {
+  document.getElementById("gmap-trust-modal").style.display = "none";
+}
+
+async function gmapTrustConfirm() {
+  const confidence = parseInt(document.getElementById("gmap-trust-confidence").value || "75");
+  const note       = (document.getElementById("gmap-trust-note").value || "").trim();
+  const btn        = document.getElementById("gmap-trust-confirm-btn");
+  const orig       = btn.textContent;
+  btn.textContent  = "Issuing…";
+  btn.disabled     = true;
+  try {
+    const r = await fetch(API + "/tam/issue", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        sub_hex:    _gmapTrustNodeId,
+        claim_type: _gmapTrustClaimType,
+        confidence: confidence,
+        note:       note.slice(0, 80),
+        scope:      2,          // REGIONAL — push to relay
+        expiry_hours: 720,      // 30 days
+      }),
+    }).then(r => r.json());
+    if (r.ok) {
+      gmapTrustCancel();
+      setTimeout(refreshGlobalMap, 500);
+    } else {
+      btn.textContent = "Error: " + (r.error || "failed");
+      setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 2500);
+    }
+  } catch(e) {
+    btn.textContent = "Error";
+    setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 2000);
+  }
+}
+
+// Auto-refresh global map when tab becomes visible; filter controls trigger refresh
+document.getElementById("gmap_hours")?.addEventListener("change",  () => refreshGlobalMap());
+document.getElementById("gmap_fabric")?.addEventListener("change", () => refreshGlobalMap());
+
+setInterval(() => {
+  const panel = document.getElementById("panel-global-map");
+  if (panel && panel.style.display !== "none") refreshGlobalMap();
+}, 60000);
+
 </script>
 </body>
 </html>
