@@ -15,4 +15,4 @@ node_modules/
 # OS specific
 .DS_Store
 .vscode/
-db-wal
+.db-wal
