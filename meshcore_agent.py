@@ -46,6 +46,11 @@ HTTP_TIMEOUT    = float(os.environ.get("RCP_HTTP_TIMEOUT", "3"))
 # Meshcore contact adv_type values
 _ADV_TYPE_NAMES = ["NONE", "CLI", "REP", "ROOM", "SENS"]
 
+# Active room sessions: prefix[:12] → {"contact": dict, "password": str, "last_login": float}
+# Populated by poll_tx on login, kept alive by run_agent's main loop.
+_room_sessions: dict = {}
+ROOM_KEEPALIVE_EVERY = 90.0
+
 
 def rcp_id_from_mc(node_id_hex: str) -> str:
     src = f"mc:{node_id_hex}"
@@ -337,10 +342,27 @@ async def poll_tx(mc: MeshCore) -> None:
                     pass
                 contact = mc.get_contact_by_key_prefix(dest_key) or mc.get_contact_by_key_prefix(dest_key[:6])
             if contact:
-                log.info("TX job %d: sending room login to %s (contact: %s)",
-                         job_id, dest_key[:8], contact.get("adv_name", "?"))
-                await asyncio.wait_for(mc.commands.send_login(contact, text), timeout=15)
-                log.info("TX job %d: room login sent to %s", job_id, dest_key[:8])
+                _path_len = contact.get("out_path_len", "?")
+                _path_hex = contact.get("out_path", "")[:8]
+                log.info("TX job %d: sending room login to %s (contact: %s, path_len=%s, path=%s)",
+                         job_id, dest_key[:8], contact.get("adv_name", "?"), _path_len, _path_hex)
+                login_evt = await asyncio.wait_for(
+                    mc.commands.send_login_sync(contact, text, min_timeout=5), timeout=25
+                )
+                _login_prefix = (login_evt.payload or {}).get("pubkey_prefix", "") if login_evt else ""
+                _prefix_match = _login_prefix[:12] == dest_key[:12] if _login_prefix else False
+                if login_evt and _prefix_match:
+                    log.info("TX job %d: LOGIN_SUCCESS confirmed from %s (prefix matched)", job_id, dest_key[:8])
+                elif login_evt and not _prefix_match:
+                    log.warning("TX job %d: LOGIN_SUCCESS received but prefix mismatch: got %s expected %s",
+                                job_id, _login_prefix[:12], dest_key[:12])
+                else:
+                    log.warning("TX job %d: room login sent but no LOGIN_SUCCESS — room server may be out of RF range", job_id)
+                _room_sessions[dest_key[:12]] = {
+                    "contact": contact, "password": text, "last_login": time.time(),
+                    "confirmed": bool(login_evt and _prefix_match),
+                }
+                log.info("room session saved for keepalive: %s (confirmed=%s)", dest_key[:8], bool(login_evt and _prefix_match))
                 success = True
             else:
                 log.warning("TX job %d: room contact '%s...' not found — mc.contacts has %d entries: %s",
@@ -694,11 +716,14 @@ async def run_agent(port: str) -> None:
     _chan_task = asyncio.create_task(_chan_recv_loop())
     log.info("started DM + channel recv tasks")
 
-    # Debug catch-all: log any subscribe-dispatched event that looks like a message.
+    # Debug catch-all: log any subscribe-dispatched event that looks like a message,
+    # plus always log MESSAGES_WAITING / NO_MORE_MSGS so we can confirm the pump fires.
+    _ALWAYS_LOG_EVENTS = {"MESSAGES_WAITING", "NO_MORE_MSGS", "LOGIN_SUCCESS", "LOGIN_FAILED"}
     def _dbg_evt(name):
         def _h(evt):
             p = getattr(evt, "payload", None) or {}
-            if isinstance(p, dict) and ("text" in p or "pubkey_prefix" in p):
+            if name in _ALWAYS_LOG_EVENTS or \
+               (isinstance(p, dict) and ("text" in p or "pubkey_prefix" in p)):
                 log.info("DBG_EVENT %s payload=%s", name, str(p)[:120])
         return _h
     for _et in EventType:
@@ -787,12 +812,16 @@ async def run_agent(port: str) -> None:
 
     log.info("starting main loop")
 
+    _room_sessions.clear()  # reset sessions on each agent run (fresh connection)
+
     dir_last = tel_last = hb_last = port_check_last = 0.0
     cfg_push_last = cfg_poll_last = ports_report_last = 0.0
+    contacts_refresh_last = 0.0
     HEARTBEAT_EVERY = 30.0
     MC_CFG_PUSH_EVERY = 120.0
     MC_CFG_POLL_EVERY = 10.0
     PORTS_EVERY = 30.0
+    CONTACTS_REFRESH_EVERY = 60.0
 
     while True:
         now = time.time()
@@ -800,6 +829,21 @@ async def run_agent(port: str) -> None:
         if now - dir_last >= DIR_EVERY:
             _loop.run_in_executor(None, push_contacts, mc)
             dir_last = now
+
+        # Periodically refresh mc.contacts from the radio so newly-seen nodes
+        # (e.g. a radio that sent us a DM but was not in contacts at startup)
+        # become reachable for outbound DMs.
+        if now - contacts_refresh_last >= CONTACTS_REFRESH_EVERY:
+            try:
+                before = len(mc.contacts)
+                await asyncio.wait_for(mc.commands.get_contacts(), timeout=10)
+                after = len(mc.contacts)
+                if after != before:
+                    log.info("contacts refreshed: %d → %d", before, after)
+                    _loop.run_in_executor(None, push_contacts, mc)
+            except Exception as exc:
+                log.warning("contacts refresh error: %r", exc)
+            contacts_refresh_last = now
 
         if now - tel_last >= TEL_EVERY:
             try:
@@ -861,6 +905,34 @@ async def run_agent(port: str) -> None:
             except Exception:
                 pass
             port_check_last = now
+
+        # Room session keepalive — re-login to any active room sessions before they expire.
+        # Room server firmware drops idle clients; re-login every ROOM_KEEPALIVE_EVERY seconds.
+        for _prefix, _sess in list(_room_sessions.items()):
+            if now - _sess["last_login"] >= ROOM_KEEPALIVE_EVERY:
+                _ka_contact = _sess["contact"]
+                _ka_path = _ka_contact.get("out_path_len", "?")
+                try:
+                    _ka_evt = await asyncio.wait_for(
+                        mc.commands.send_login_sync(
+                            _ka_contact, _sess["password"], min_timeout=5
+                        ),
+                        timeout=25,
+                    )
+                    _sess["last_login"] = time.time()
+                    _ka_prefix = (_ka_evt.payload or {}).get("pubkey_prefix", "") if _ka_evt else ""
+                    _ka_match  = _ka_prefix[:12] == _prefix[:12] if _ka_prefix else False
+                    if _ka_evt and _ka_match:
+                        _sess["confirmed"] = True
+                        log.info("room keepalive LOGIN_SUCCESS confirmed: %s (path_len=%s)", _prefix[:8], _ka_path)
+                    elif _ka_evt and not _ka_match:
+                        log.warning("room keepalive LOGIN_SUCCESS prefix mismatch: got %s expected %s (path_len=%s)",
+                                    _ka_prefix[:12], _prefix[:12], _ka_path)
+                    else:
+                        log.warning("room keepalive: no LOGIN_SUCCESS from %s (path_len=%s) — RF may not be reaching room server",
+                                    _prefix[:8], _ka_path)
+                except Exception as _exc:
+                    log.warning("room keepalive failed for %s: %r", _prefix[:8], _exc)
 
         # Drain TX queue
         try:

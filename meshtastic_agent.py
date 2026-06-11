@@ -936,6 +936,52 @@ def main():
                     iface.close()
             except Exception:
                 pass
+            # If SerialInterface.__init__ failed mid-way (e.g. handshake timeout),
+            # iface was never assigned but the serial.Serial fd + flock are still
+            # held by background reader threads.  Force-close all live Serial
+            # instances so the next reconnect doesn't hit EAGAIN.
+            try:
+                import gc as _gc, os as _os, stat as _stat
+                import serial as _ser_mod
+                _gc.collect()
+                _n_found = 0
+                _n_closed = 0
+                for _obj in _gc.get_objects():
+                    try:
+                        if isinstance(_obj, _ser_mod.Serial):
+                            _n_found += 1
+                            try:
+                                _obj.cancel_read()
+                            except Exception:
+                                pass
+                            try:
+                                if _obj.is_open:
+                                    _obj.close()
+                                    _n_closed += 1
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                # Also close any char-device fds that match the port directly
+                try:
+                    _target_rdev = _os.stat(port).st_rdev if port else None
+                    print(f"[MESH] cleanup: port={port} target_rdev={_target_rdev}", flush=True)
+                    for _fd in range(3, 20):
+                        try:
+                            _fst = _os.fstat(_fd)
+                            print(f"[MESH]   fd{_fd}: mode={oct(_fst.st_mode)} rdev={_fst.st_rdev} target={_target_rdev} chr={_stat.S_ISCHR(_fst.st_mode)}", flush=True)
+                            if _stat.S_ISCHR(_fst.st_mode) and _target_rdev and _fst.st_rdev == _target_rdev:
+                                print(f"[MESH] force-closing leaked fd {_fd} -> {port}", flush=True)
+                                _os.close(_fd)
+                        except OSError:
+                            pass
+                except Exception as _fe:
+                    print(f"[MESH] fd-scan error: {_fe}", flush=True)
+                _gc.collect()
+                if _n_found or _n_closed:
+                    print(f"[MESH] serial cleanup: found={_n_found} closed={_n_closed}", flush=True)
+            except Exception as _ce:
+                print(f"[MESH] serial cleanup error: {_ce}", flush=True)
             print("[MESH] Disconnected; will retry...", flush=True)
             time.sleep(POLL_RECONNECT_SEC)
 

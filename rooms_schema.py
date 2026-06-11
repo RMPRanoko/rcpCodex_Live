@@ -88,6 +88,9 @@ def ensure_meshtastic_schema(db):
     CREATE INDEX IF NOT EXISTS idx_rcp_mesh_node_updated
     ON rcp_mesh_node(updated_ts DESC);
     """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_tx_job_status ON rcp_tx_job(status, created_ts);")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_message_room_ts ON rcp_message(room_id, ts DESC);")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_message_fabric_ts ON rcp_message(fabric, ts DESC);")
 
 
 def ensure_radio_config_schema(db: sqlite3.Connection) -> None:
@@ -173,9 +176,3 @@ def upsert_mesh_node(
             now,
         ),
     )
-
-    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_tx_job_status ON rcp_tx_job(status, created_ts);")
-    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_message_room_ts ON rcp_message(room_id, ts DESC);")
-    db.execute("CREATE INDEX IF NOT EXISTS idx_rcp_message_fabric_ts ON rcp_message(fabric, ts DESC);")
-
-    db.commit()

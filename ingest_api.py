@@ -52,10 +52,29 @@ EVENT_LOCK = asyncio.Lock()
 
 app = FastAPI(title="RCP Control Plane", version="0.1")
 
+async def _db_maintenance_loop():
+    """Hourly: prune old events and transport entries to keep DB small."""
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            cutoff = int(time.time()) - 7 * 86400  # keep 7 days
+            with DB_WRITE_LOCK:
+                keyring_store.db.execute(
+                    "DELETE FROM rcp_event WHERE at_ts < ?", (cutoff,)
+                )
+                keyring_store.db.execute(
+                    "PRAGMA wal_checkpoint(PASSIVE);"
+                )
+                keyring_store.db.commit()
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
 async def _startup():
     asyncio.create_task(_federation_sync_loop())
     asyncio.create_task(_sighting_push_loop())
+    asyncio.create_task(_db_maintenance_loop())
 
 
 # ── Hosted instance session middleware ────────────────────────────────────────
@@ -1430,6 +1449,15 @@ def ingest_message(body: IngestMsgIn):
                         meta={}
                     )
 
+            if fabric == "meshcore" and rid.startswith("dm_mc_") and body.src:
+                ensure_room_route(
+                    keyring_store.db,
+                    rid,
+                    fabric="meshcore",
+                    selector=f"dest:{body.src}",
+                    meta={}
+                )
+
             # ---- Insert message ----
             msg_kind = (body.kind or "text").strip() or "text"
             keyring_store.db.execute("""
@@ -2513,32 +2541,31 @@ def meshtastic_nodes_upsert(body: MeshNodesUpsertIn):
     fabric = (body.fabric or "meshtastic").strip().lower()
 
     n = 0
-    for it in (body.nodes or []):
-        try:
-            upsert_mesh_node(
-                keyring_store.db,
-                fabric=fabric,
-                node_num=int(it.node_num),
-                node_id=str(it.node_id),
-                short_name=(it.short_name or None),
-                long_name=(it.long_name or None),
-                hw_model=(it.hw_model or None),
-                role=(it.role or None),
-                last_heard_ts=(int(it.last_heard_ts) if it.last_heard_ts is not None else None),
-                hops_away=(int(it.hops_away) if it.hops_away is not None else None),
-                snr=(float(it.snr) if it.snr is not None else None),
-                rssi=(float(it.rssi) if it.rssi is not None else None),
-                lat=(float(it.lat) if it.lat is not None else None),
-                lon=(float(it.lon) if it.lon is not None else None),
-                alt=(int(it.alt) if it.alt is not None else None),
-                now_ts=now,
-            )
-            n += 1
-        except Exception:
-            # best-effort: skip bad row
-            continue
-
-    keyring_store.db.commit()
+    with DB_WRITE_LOCK:
+        for it in (body.nodes or []):
+            try:
+                upsert_mesh_node(
+                    keyring_store.db,
+                    fabric=fabric,
+                    node_num=int(it.node_num),
+                    node_id=str(it.node_id),
+                    short_name=(it.short_name or None),
+                    long_name=(it.long_name or None),
+                    hw_model=(it.hw_model or None),
+                    role=(it.role or None),
+                    last_heard_ts=(int(it.last_heard_ts) if it.last_heard_ts is not None else None),
+                    hops_away=(int(it.hops_away) if it.hops_away is not None else None),
+                    snr=(float(it.snr) if it.snr is not None else None),
+                    rssi=(float(it.rssi) if it.rssi is not None else None),
+                    lat=(float(it.lat) if it.lat is not None else None),
+                    lon=(float(it.lon) if it.lon is not None else None),
+                    alt=(int(it.alt) if it.alt is not None else None),
+                    now_ts=now,
+                )
+                n += 1
+            except Exception:
+                continue
+        keyring_store.db.commit()
 
     emit({"type": "MESH_DIR", "fabric": fabric, "count": n, "ts": now})
     return {"ok": True, "count": n}
