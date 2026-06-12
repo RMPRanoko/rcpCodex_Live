@@ -42,9 +42,30 @@ from rcp_schema import (
     upsert_transport_last,
 )
 from rooms_schema import ensure_rooms_schema
-from threading import Lock
+import threading as _threading
+import contextlib as _contextlib
 
-DB_WRITE_LOCK = Lock()
+# DB_WRITE_LOCK: all FastAPI sync-endpoint writes must acquire this before touching SQLite.
+# Using a 30-second timeout so a stuck holder is detected and callers get a 503 instead
+# of queueing forever until the next container restart.
+_DB_LOCK_RAW = _threading.Lock()
+_DB_LOCK_TIMEOUT = 30.0
+
+@_contextlib.contextmanager
+def DB_WRITE_LOCK():
+    """Context manager that acquires _DB_LOCK_RAW with a 30-second timeout."""
+    acquired = _DB_LOCK_RAW.acquire(timeout=_DB_LOCK_TIMEOUT)
+    if not acquired:
+        import logging as _logging
+        _logging.getLogger("ingest_api").error(
+            "DB_WRITE_LOCK: could not acquire within %.0fs — possible deadlock or stuck commit",
+            _DB_LOCK_TIMEOUT,
+        )
+        raise RuntimeError("db_write_lock_timeout")
+    try:
+        yield
+    finally:
+        _DB_LOCK_RAW.release()
 
 EVENTS = deque(maxlen=2000)
 EVENT_WAITERS = set()
@@ -52,20 +73,30 @@ EVENT_LOCK = asyncio.Lock()
 
 app = FastAPI(title="RCP Control Plane", version="0.1")
 
+def _db_maintenance_work() -> None:
+    """Blocking DB maintenance — run via asyncio.to_thread to keep event loop free."""
+    cutoff = int(time.time()) - 7 * 86400
+    try:
+        with DB_WRITE_LOCK():
+            keyring_store.db.execute("DELETE FROM rcp_event WHERE at_ts < ?", (cutoff,))
+            keyring_store.db.commit()
+    except Exception:
+        pass
+    # WAL checkpoint outside the write lock — PASSIVE never blocks, but keep it
+    # off the event loop thread since it touches the filesystem.
+    try:
+        keyring_store.db.execute("PRAGMA wal_checkpoint(PASSIVE);")
+    except Exception:
+        pass
+
+
 async def _db_maintenance_loop():
-    """Hourly: prune old events and transport entries to keep DB small."""
+    """Hourly: prune old events and checkpoint WAL. Offloaded to a thread so the
+    event loop is never blocked by filesystem or SQLite I/O."""
     while True:
         await asyncio.sleep(3600)
         try:
-            cutoff = int(time.time()) - 7 * 86400  # keep 7 days
-            with DB_WRITE_LOCK:
-                keyring_store.db.execute(
-                    "DELETE FROM rcp_event WHERE at_ts < ?", (cutoff,)
-                )
-                keyring_store.db.execute(
-                    "PRAGMA wal_checkpoint(PASSIVE);"
-                )
-                keyring_store.db.commit()
+            await asyncio.to_thread(_db_maintenance_work)
         except Exception:
             pass
 
@@ -1415,7 +1446,7 @@ def ingest_message(body: IngestMsgIn):
     msg_id = make_msg_id(fabric, body.src, now, text)
 
     try:
-        with DB_WRITE_LOCK:
+        with DB_WRITE_LOCK():
             # ---- Ensure room exists ----
             ensure_room_exists(keyring_store.db, rid, name=default_name, vis="private")
 
@@ -1517,7 +1548,7 @@ def tx_enqueue(body: TxEnqueueIn):
         return JSONResponse({"ok": False, "error": "fabric_and_text_required"}, status_code=400)
 
     try:
-        with DB_WRITE_LOCK:
+        with DB_WRITE_LOCK():
             keyring_store.db.execute("""
               INSERT INTO rcp_tx_job(created_ts, fabric, room_id, selector, dst, body, meta_json, status)
               VALUES(?,?,?,?,?,?,?, 'queued')
@@ -1543,7 +1574,7 @@ def tx_next(fabric: str = "meshtastic"):
     fabric = (fabric or "").strip().lower()
 
     try:
-        with DB_WRITE_LOCK:
+        with DB_WRITE_LOCK():
             row = keyring_store.db.execute("""
               SELECT job_id, fabric, room_id, selector, dst, body, meta_json, created_ts
               FROM rcp_tx_job
@@ -1596,7 +1627,7 @@ def tx_ack(job_id: int, body: TxAckIn):
     now = _now()
 
     try:
-        with DB_WRITE_LOCK:
+        with DB_WRITE_LOCK():
             if body.ok:
                 keyring_store.db.execute("""
                   UPDATE rcp_tx_job SET status='done', done_ts=?, error=NULL
@@ -1668,7 +1699,7 @@ def mc_room_join(payload: dict = Body(...)):
             )
     now = _now()
     import json as _json
-    with DB_WRITE_LOCK:
+    with DB_WRITE_LOCK():
         keyring_store.db.execute("""
             INSERT INTO rcp_tx_job(created_ts, fabric, selector, body, meta_json, status)
             VALUES(?, 'meshcore', ?, ?, ?, 'queued')
@@ -1680,7 +1711,8 @@ def mc_room_join(payload: dict = Body(...)):
 
 @app.get("/admin/mc/adverts")
 def mc_adverts(limit: int = 50):
-    """Return recent Meshcore advert events stored as kind='advert' messages."""
+    """Return recent Meshcore advert events. Prefers live advert messages; falls back to
+    rcp_mesh_node contacts so room servers remain visible after rooms are cleared."""
     limit = max(1, min(int(limit), 200))
     rows = keyring_store.db.execute("""
         SELECT msg_id, room_id, src, ts, body, meta_json
@@ -1690,6 +1722,7 @@ def mc_adverts(limit: int = 50):
         LIMIT ?
     """, (limit,)).fetchall()
     items = []
+    seen_src: set = set()
     for msg_id, room_id, src, ts, body, meta_json in rows:
         try:
             meta = json.loads(meta_json or "{}")
@@ -1704,7 +1737,39 @@ def mc_adverts(limit: int = 50):
             "freq": meta.get("freq"),
             "tx_power": meta.get("tx_power"),
         })
-    return {"ok": True, "items": items}
+        seen_src.add(src)
+
+    # Supplement with rcp_mesh_node contacts not already represented above.
+    # This ensures contacts (especially room servers) remain visible after rooms are cleared.
+    _hw_to_adv_type = {"CLI": 1, "REP": 2, "ROOM": 3, "STORE": 4}
+    try:
+        node_rows = keyring_store.db.execute("""
+            SELECT node_id, short_name, long_name, hw_model, last_heard_ts
+            FROM rcp_mesh_node
+            WHERE fabric='meshcore'
+            ORDER BY COALESCE(last_heard_ts, 0) DESC
+        """).fetchall()
+        for node_id, short_name, long_name, hw_model, last_heard_ts in node_rows:
+            if not node_id or node_id in seen_src:
+                continue
+            # hw_model is "meshcore/ROOM", "meshcore/CLI", etc.
+            type_part = (hw_model or "").replace("meshcore/", "").upper()
+            adv_type = _hw_to_adv_type.get(type_part, 1)
+            items.append({
+                "msg_id": f"node:{node_id[:12]}",
+                "src": node_id,
+                "ts": last_heard_ts or 0,
+                "name": short_name or long_name or node_id[:12],
+                "adv_type": adv_type,
+                "freq": None,
+                "tx_power": None,
+            })
+            seen_src.add(node_id)
+    except Exception:
+        pass
+
+    items.sort(key=lambda x: x["ts"] or 0, reverse=True)
+    return {"ok": True, "items": items[:limit]}
 
 
 class TransportIn(BaseModel):
@@ -1714,6 +1779,54 @@ class TransportIn(BaseModel):
     latency_ms: Optional[int] = None
     hop_count: Optional[int] = None
     meta: Optional[dict] = None
+
+class TransportBulkItem(BaseModel):
+    sub_hex: str
+    transport: str
+    status: str
+    quality: Optional[int] = None
+    latency_ms: Optional[int] = None
+    hop_count: Optional[int] = None
+    meta: Optional[dict] = None
+
+class TransportBulkRequest(BaseModel):
+    items: List[TransportBulkItem]
+
+@app.post("/admin/node/transports_bulk")
+def set_transports_bulk(body: TransportBulkRequest):
+    """Single-transaction bulk transport update — avoids 201 individual POSTs."""
+    now_ts = int(time.time())
+    n = 0
+    try:
+        with DB_WRITE_LOCK():
+            for item in body.items:
+                try:
+                    sub = bytes.fromhex(item.sub_hex)
+                except Exception:
+                    continue
+                upsert_node_seen(keyring_store.db, sub, now_ts, state="online")
+                upsert_transport_last(
+                    keyring_store.db,
+                    sub,
+                    transport=item.transport,
+                    status=item.status,
+                    now_ts=now_ts,
+                    quality=item.quality,
+                    latency_ms=item.latency_ms,
+                    hop_count=item.hop_count,
+                    meta=item.meta,
+                    source="operator",
+                )
+                n += 1
+            keyring_store.db.commit()
+    except (sqlite3.OperationalError, RuntimeError) as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=503)
+    return {"ok": True, "count": n}
+
 @app.post("/admin/node/{sub_hex}/transport")
 def set_transport(sub_hex: str, body: TransportIn):
     try:
@@ -1724,7 +1837,7 @@ def set_transport(sub_hex: str, body: TransportIn):
     now_ts = int(time.time())
 
     try:
-        with DB_WRITE_LOCK:
+        with DB_WRITE_LOCK():
             upsert_node_seen(keyring_store.db, sub, now_ts, state="online")
             upsert_transport_last(
                 keyring_store.db,
@@ -1768,7 +1881,7 @@ def sweep_offline(ttl_sec: int = 300, degrade_sec: int = 60):
     degrade_sec = max(15, min(int(degrade_sec), ttl_sec))
 
     try:
-        with DB_WRITE_LOCK:
+        with DB_WRITE_LOCK():
             # mark offline
             keyring_store.db.execute("""
               UPDATE rcp_node
@@ -1827,8 +1940,6 @@ def meshtastic_gateway(body: MeshGatewayIn):
     src = f"mt:{int(body.node_num)}"
     nid = hashlib.sha256(src.encode("utf-8")).digest()
 
-    upsert_node_seen(keyring_store.db, nid, now, state="online")
-
     # Mark transport as UP + tag as gateway in transport meta
     meta = body.meta or {}
     meta.update({
@@ -1837,34 +1948,35 @@ def meshtastic_gateway(body: MeshGatewayIn):
         "port": body.port,
     })
 
-    upsert_transport_last(
-        keyring_store.db,
-        nid,
-        transport="meshtastic",
-        status="up",
-        now_ts=now,
-        quality=None,
-        latency_ms=None,
-        hop_count=None,
-        meta=meta,
-        source="observed",
-    )
-
-    # Optional: put a friendly label override automatically
-    if body.label:
-        keyring_store.set_label_override(nid, body.label.strip() or None, None, None)
-
-    add_event(
-        keyring_store.db,
-        nid,
-        "gateway_online",
-        f"Meshtastic gateway online ({src})",
-        now,
-        actor_type="system",
-        details={"port": body.port, **(body.meta or {})},
-    )
-
-    keyring_store.db.commit()
+    try:
+        with DB_WRITE_LOCK():
+            upsert_node_seen(keyring_store.db, nid, now, state="online")
+            upsert_transport_last(
+                keyring_store.db,
+                nid,
+                transport="meshtastic",
+                status="up",
+                now_ts=now,
+                quality=None,
+                latency_ms=None,
+                hop_count=None,
+                meta=meta,
+                source="observed",
+            )
+            if body.label:
+                keyring_store.set_label_override(nid, body.label.strip() or None, None, None)
+            add_event(
+                keyring_store.db,
+                nid,
+                "gateway_online",
+                f"Meshtastic gateway online ({src})",
+                now,
+                actor_type="system",
+                details={"port": body.port, **(body.meta or {})},
+            )
+            keyring_store.db.commit()
+    except sqlite3.OperationalError as e:
+        return JSONResponse({"ok": False, "error": f"sqlite_operational_error: {e}"}, status_code=503)
 
     # Return the RCP node hex so you can debug quickly
     return {"ok": True, "src": src, "rcp_node_id": nid.hex()}
@@ -1875,11 +1987,15 @@ def room_delete(room_id: str):
     if not room_id:
         return JSONResponse({"ok": False, "error": "bad_room_id"}, status_code=400)
 
-    # delete messages first (if no FK cascade)
-    keyring_store.db.execute("DELETE FROM rcp_message WHERE room_id=?", (room_id,))
-    keyring_store.db.execute("DELETE FROM rcp_room_route WHERE room_id=?", (room_id,))
-    keyring_store.db.execute("DELETE FROM rcp_room WHERE room_id=?", (room_id,))
-    keyring_store.db.commit()
+    try:
+        with DB_WRITE_LOCK():
+            # delete messages first (if no FK cascade)
+            keyring_store.db.execute("DELETE FROM rcp_message WHERE room_id=?", (room_id,))
+            keyring_store.db.execute("DELETE FROM rcp_room_route WHERE room_id=?", (room_id,))
+            keyring_store.db.execute("DELETE FROM rcp_room WHERE room_id=?", (room_id,))
+            keyring_store.db.commit()
+    except sqlite3.OperationalError as e:
+        return JSONResponse({"ok": False, "error": f"sqlite_operational_error: {e}"}, status_code=503)
 
     emit({"type":"ROOM_DEL", "room_id": room_id, "ts": int(time.time())})
     return {"ok": True, "room_id": room_id}
@@ -2124,17 +2240,20 @@ def rcp_update_node(node_hex: str, body: dict = Body(...)):
     notes = str(body.get("notes") or "")
     nowi = int(time.time())
 
-    keyring_store.db.execute("""
-        UPDATE rcp_node
-        SET pinned = ?,
-            trust_tier = ?,
-            owner_type = ?,
-            notes = ?,
-            updated_ts = ?
-        WHERE node_id = ?
-    """, (pinned, trust_tier, owner_type, notes, nowi, node_id))
-
-    keyring_store.db.commit()
+    try:
+        with DB_WRITE_LOCK():
+            keyring_store.db.execute("""
+                UPDATE rcp_node
+                SET pinned = ?,
+                    trust_tier = ?,
+                    owner_type = ?,
+                    notes = ?,
+                    updated_ts = ?
+                WHERE node_id = ?
+            """, (pinned, trust_tier, owner_type, notes, nowi, node_id))
+            keyring_store.db.commit()
+    except sqlite3.OperationalError as e:
+        return JSONResponse({"ok": False, "error": f"sqlite_operational_error: {e}"}, status_code=503)
 
     return {"ok": True}
 
@@ -2342,30 +2461,38 @@ def create_room(body: RoomCreateIn):
     if not rid:
         return JSONResponse({"ok": False, "error": "room_id_required"}, status_code=400)
 
-    keyring_store.db.execute("""
-      INSERT INTO rcp_room(room_id, name, vis, policy_json, created_ts, updated_ts)
-      VALUES(?,?,?,?,?,?)
-      ON CONFLICT(room_id) DO UPDATE SET
-        name=excluded.name,
-        vis=excluded.vis,
-        policy_json=excluded.policy_json,
-        updated_ts=excluded.updated_ts
-    """, (rid, body.name.strip(), body.vis.strip(), _j(body.policy), now, now))
-
-    # routes (optional)
-    if body.routes:
-        for r in body.routes:
+    try:
+        with DB_WRITE_LOCK():
             keyring_store.db.execute("""
-              INSERT INTO rcp_room_route(room_id, fabric, selector, meta_json, enabled, updated_ts)
+              INSERT INTO rcp_room(room_id, name, vis, policy_json, created_ts, updated_ts)
               VALUES(?,?,?,?,?,?)
-              ON CONFLICT(room_id, fabric, selector) DO UPDATE SET
-                meta_json=excluded.meta_json,
-                enabled=excluded.enabled,
+              ON CONFLICT(room_id) DO UPDATE SET
+                name=excluded.name,
+                vis=excluded.vis,
+                policy_json=excluded.policy_json,
                 updated_ts=excluded.updated_ts
-            """, (rid, r.fabric.strip(), r.selector.strip(), _j(r.meta), int(r.enabled), now))
+            """, (rid, body.name.strip(), body.vis.strip(), _j(body.policy), now, now))
 
-    add_event(keyring_store.db, None, "room_create", f"Room {rid} created/updated", now, actor_type="operator")
-    keyring_store.db.commit()
+            # routes (optional)
+            if body.routes:
+                for r in body.routes:
+                    keyring_store.db.execute("""
+                      INSERT INTO rcp_room_route(room_id, fabric, selector, meta_json, enabled, updated_ts)
+                      VALUES(?,?,?,?,?,?)
+                      ON CONFLICT(room_id, fabric, selector) DO UPDATE SET
+                        meta_json=excluded.meta_json,
+                        enabled=excluded.enabled,
+                        updated_ts=excluded.updated_ts
+                    """, (rid, r.fabric.strip(), r.selector.strip(), _j(r.meta), int(r.enabled), now))
+
+            add_event(keyring_store.db, None, "room_create", f"Room {rid} created/updated", now, actor_type="operator")
+            keyring_store.db.commit()
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+        return JSONResponse({"ok": False, "error": f"sqlite_operational_error: {e}"}, status_code=503)
 
     emit({"type": "ROOM", "op": "upsert", "room_id": rid, "ts": now})
     return {"ok": True, "room_id": rid}
@@ -2426,7 +2553,7 @@ def room_send(room_id: str, body: RoomSendIn):
         routes = _room_routes(room_id)
 
     try:
-        with DB_WRITE_LOCK:
+        with DB_WRITE_LOCK():
             # Self-heal ops ONLY if there are no configured routes
             if not routes and room_id == "ops":
                 ensure_room_route(keyring_store.db, "ops", "meshtastic", "chan:0", meta={"auto": True}, enabled=1)
@@ -2496,21 +2623,21 @@ def ensure_default_room(room_id: str):
     if not rid:
         return JSONResponse({"ok": False, "error": "bad_room_id"}, status_code=400)
 
-    # Ensure room exists
-    ensure_room_exists(keyring_store.db, rid, name=("Ops" if rid == "ops" else rid), vis="private")
-
-    # Default ops route (Meshtastic channel 0)
-    if rid == "ops":
-        ensure_room_route(
-            keyring_store.db,
-            rid,
-            fabric="meshtastic",
-            selector="chan:0",
-            meta={"note": "default ops channel"},
-            enabled=1
-        )
-
-    keyring_store.db.commit()
+    try:
+        with DB_WRITE_LOCK():
+            ensure_room_exists(keyring_store.db, rid, name=("Ops" if rid == "ops" else rid), vis="private")
+            if rid == "ops":
+                ensure_room_route(
+                    keyring_store.db,
+                    rid,
+                    fabric="meshtastic",
+                    selector="chan:0",
+                    meta={"note": "default ops channel"},
+                    enabled=1
+                )
+            keyring_store.db.commit()
+    except sqlite3.OperationalError as e:
+        return JSONResponse({"ok": False, "error": f"sqlite_operational_error: {e}"}, status_code=503)
     return {"ok": True, "room_id": rid}
 
 from pydantic import BaseModel
@@ -2541,31 +2668,43 @@ def meshtastic_nodes_upsert(body: MeshNodesUpsertIn):
     fabric = (body.fabric or "meshtastic").strip().lower()
 
     n = 0
-    with DB_WRITE_LOCK:
-        for it in (body.nodes or []):
+    try:
+        with DB_WRITE_LOCK():
+            for it in (body.nodes or []):
+                try:
+                    upsert_mesh_node(
+                        keyring_store.db,
+                        fabric=fabric,
+                        node_num=int(it.node_num),
+                        node_id=str(it.node_id),
+                        short_name=(it.short_name or None),
+                        long_name=(it.long_name or None),
+                        hw_model=(it.hw_model or None),
+                        role=(it.role or None),
+                        last_heard_ts=(int(it.last_heard_ts) if it.last_heard_ts is not None else None),
+                        hops_away=(int(it.hops_away) if it.hops_away is not None else None),
+                        snr=(float(it.snr) if it.snr is not None else None),
+                        rssi=(float(it.rssi) if it.rssi is not None else None),
+                        lat=(float(it.lat) if it.lat is not None else None),
+                        lon=(float(it.lon) if it.lon is not None else None),
+                        alt=(int(it.alt) if it.alt is not None else None),
+                        now_ts=now,
+                    )
+                    n += 1
+                except Exception:
+                    continue
             try:
-                upsert_mesh_node(
-                    keyring_store.db,
-                    fabric=fabric,
-                    node_num=int(it.node_num),
-                    node_id=str(it.node_id),
-                    short_name=(it.short_name or None),
-                    long_name=(it.long_name or None),
-                    hw_model=(it.hw_model or None),
-                    role=(it.role or None),
-                    last_heard_ts=(int(it.last_heard_ts) if it.last_heard_ts is not None else None),
-                    hops_away=(int(it.hops_away) if it.hops_away is not None else None),
-                    snr=(float(it.snr) if it.snr is not None else None),
-                    rssi=(float(it.rssi) if it.rssi is not None else None),
-                    lat=(float(it.lat) if it.lat is not None else None),
-                    lon=(float(it.lon) if it.lon is not None else None),
-                    alt=(int(it.alt) if it.alt is not None else None),
-                    now_ts=now,
-                )
-                n += 1
+                keyring_store.db.commit()
             except Exception:
-                continue
-        keyring_store.db.commit()
+                keyring_store.db.rollback()
+    except RuntimeError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=503)
+    except sqlite3.OperationalError as e:
+        try:
+            keyring_store.db.rollback()
+        except Exception:
+            pass
+        return JSONResponse({"ok": False, "error": f"sqlite_operational_error: {e}"}, status_code=503)
 
     emit({"type": "MESH_DIR", "fabric": fabric, "count": n, "ts": now})
     return {"ok": True, "count": n}
@@ -2966,12 +3105,16 @@ def radio_config_report(payload: dict = Body(...)):
     fabric = (payload.get("fabric") or "meshtastic").strip()
     config = payload.get("config") or {}
     ts = int(time.time())
-    keyring_store.db.execute(
-        "INSERT INTO radio_config(fabric, config_json, updated_ts) VALUES(?,?,?) "
-        "ON CONFLICT(fabric) DO UPDATE SET config_json=excluded.config_json, updated_ts=excluded.updated_ts",
-        (fabric, json.dumps(config), ts),
-    )
-    keyring_store.db.commit()
+    try:
+        with DB_WRITE_LOCK():
+            keyring_store.db.execute(
+                "INSERT INTO radio_config(fabric, config_json, updated_ts) VALUES(?,?,?) "
+                "ON CONFLICT(fabric) DO UPDATE SET config_json=excluded.config_json, updated_ts=excluded.updated_ts",
+                (fabric, json.dumps(config), ts),
+            )
+            keyring_store.db.commit()
+    except sqlite3.OperationalError as e:
+        return JSONResponse({"ok": False, "error": f"sqlite_operational_error: {e}"}, status_code=503)
     return {"ok": True}
 
 
@@ -2990,12 +3133,16 @@ def get_radio_config(fabric: str):
 def queue_radio_config(fabric: str, payload: dict = Body(...)):
     """UI submits a config update; agent picks it up on next poll."""
     ts = int(time.time())
-    keyring_store.db.execute(
-        "INSERT INTO radio_config_pending(fabric, config_json, queued_ts) VALUES(?,?,?) "
-        "ON CONFLICT(fabric) DO UPDATE SET config_json=excluded.config_json, queued_ts=excluded.queued_ts",
-        (fabric, json.dumps(payload), ts),
-    )
-    keyring_store.db.commit()
+    try:
+        with DB_WRITE_LOCK():
+            keyring_store.db.execute(
+                "INSERT INTO radio_config_pending(fabric, config_json, queued_ts) VALUES(?,?,?) "
+                "ON CONFLICT(fabric) DO UPDATE SET config_json=excluded.config_json, queued_ts=excluded.queued_ts",
+                (fabric, json.dumps(payload), ts),
+            )
+            keyring_store.db.commit()
+    except sqlite3.OperationalError as e:
+        return JSONResponse({"ok": False, "error": f"sqlite_operational_error: {e}"}, status_code=503)
     return {"ok": True, "queued_ts": ts}
 
 
@@ -3416,7 +3563,7 @@ def federation_config_put(payload: FedConfigIn):
     _fed_config["api_key"]           = payload.api_key.strip()
     _fed_config["auto_sync_minutes"] = max(1, int(payload.auto_sync_minutes))
     now = int(time.time())
-    with DB_WRITE_LOCK:
+    with DB_WRITE_LOCK():
         for key, val in [
             ("relay_url",         _fed_config["relay_url"]),
             ("api_key",           _fed_config["api_key"]),

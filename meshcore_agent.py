@@ -32,8 +32,10 @@ from meshcore import MeshCore, SerialConnection, EventType
 logging.basicConfig(level=logging.INFO, format="[MC] %(message)s")
 log = logging.getLogger("mc_agent")
 
-RCP_API         = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
-RCP_AGENT_KEY   = os.environ.get("RCP_AGENT_KEY", "")
+RCP_API              = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
+RCP_AGENT_KEY        = os.environ.get("RCP_AGENT_KEY", "")
+RCP_API_SECONDARY    = os.environ.get("RCP_API_SECONDARY", "").rstrip("/")
+RCP_AGENT_KEY_2      = os.environ.get("RCP_AGENT_KEY_SECONDARY", "")
 ROOM_ID         = os.environ.get("RCP_MC_ROOM_ID", "ops")
 CHANNEL         = int(os.environ.get("RCP_MC_CHAN", "0"))
 PORT            = os.environ.get("RCP_MC_PORT", "").strip()
@@ -51,6 +53,9 @@ _ADV_TYPE_NAMES = ["NONE", "CLI", "REP", "ROOM", "SENS"]
 _room_sessions: dict = {}
 ROOM_KEEPALIVE_EVERY = 90.0
 
+_advert_last_stored: dict = {}  # pubkey → last ingest_message POST timestamp
+_ADVERT_COOLDOWN = 300          # seconds between advert feed entries per contact
+
 
 def rcp_id_from_mc(node_id_hex: str) -> str:
     src = f"mc:{node_id_hex}"
@@ -59,6 +64,9 @@ def rcp_id_from_mc(node_id_hex: str) -> str:
 
 def _auth_headers() -> dict:
     return {"Authorization": f"Bearer {RCP_AGENT_KEY}"} if RCP_AGENT_KEY else {}
+
+def _auth_headers_2() -> dict:
+    return {"Authorization": f"Bearer {RCP_AGENT_KEY_2}"} if RCP_AGENT_KEY_2 else {}
 
 
 def _port_valid_for_os(port: str) -> bool:
@@ -187,11 +195,19 @@ def http_post(path: str, payload: dict) -> bool:
         r = requests.post(f"{RCP_API}{path}", json=payload, headers=_auth_headers(), timeout=HTTP_TIMEOUT)
         if r.status_code != 200:
             log.warning("POST %s -> %d %s", path, r.status_code, r.text[:120])
-            return False
-        return True
+            ok = False
+        else:
+            ok = True
     except Exception as exc:
         log.warning("POST %s exception: %r", path, exc)
-        return False
+        ok = False
+    if RCP_API_SECONDARY:
+        try:
+            requests.post(f"{RCP_API_SECONDARY}{path}", json=payload,
+                          headers=_auth_headers_2(), timeout=HTTP_TIMEOUT)
+        except Exception:
+            pass
+    return ok
 
 
 def http_get(path: str) -> dict | None:
@@ -346,6 +362,13 @@ async def poll_tx(mc: MeshCore) -> None:
                 _path_hex = contact.get("out_path", "")[:8]
                 log.info("TX job %d: sending room login to %s (contact: %s, path_len=%s, path=%s)",
                          job_id, dest_key[:8], contact.get("adv_name", "?"), _path_len, _path_hex)
+                # Advertise ourselves so the room server can discover our return path
+                try:
+                    await asyncio.wait_for(mc.commands.send_advert(flood=True), timeout=8)
+                    log.info("TX job %d: pre-login advert sent", job_id)
+                except Exception as _adv_e:
+                    log.debug("TX job %d: pre-advert: %r (likely still sent)", job_id, _adv_e)
+                await asyncio.sleep(0.5)
                 login_evt = await asyncio.wait_for(
                     mc.commands.send_login_sync(contact, text, min_timeout=5), timeout=25
                 )
@@ -437,9 +460,18 @@ def ingest_chan_msg(payload: dict) -> None:
         src     = payload.get("pubkey_prefix") or payload.get("src", "unknown")
         ts      = payload.get("sender_timestamp", int(time.time()))
 
+        # Route to the active room server's DM conversation so messages appear
+        # in the correct room rather than flooding the ops feed.
+        confirmed = [(pfx, sess) for pfx, sess in _room_sessions.items() if sess.get("confirmed")]
+        if confirmed:
+            pfx, _sess = max(confirmed, key=lambda x: x[1].get("last_login", 0))
+            room_id = f"dm_mc_{pfx}"
+        else:
+            room_id = ROOM_ID
+
         body = {
             "fabric":  "meshcore",
-            "room_id": ROOM_ID,
+            "room_id": room_id,
             "src":     src,
             "dst":     f"chan:{chan}",
             "text":    text,
@@ -450,7 +482,7 @@ def ingest_chan_msg(payload: dict) -> None:
                 break
             if attempt < 2:
                 time.sleep(1)
-        log.info("chan[%d] from %s: %s", chan, str(src)[:12], text[:60])
+        log.info("chan[%d] from %s → %s: %s", chan, str(src)[:12], room_id, text[:60])
     except Exception as exc:
         log.warning("ingest_chan_msg exception: %r", exc)
 
@@ -743,19 +775,23 @@ async def run_agent(port: str) -> None:
             lon     = c.get("adv_lon")
             last_advert = c.get("last_advert")  # firmware timestamp (seconds since boot)
 
-            # Advert feed entry (shown in MC Chat tab)
-            http_post("/admin/ingest_message", {
-                "fabric": "meshcore",
-                "room_id": ROOM_ID,
-                "src": pubkey,
-                "kind": "advert",
-                "text": name,
-                "meta": {
-                    "adv_type": adv_type,
-                    "lat": lat,
-                    "lon": lon,
-                },
-            })
+            # Advert feed entry: rate-limited to prevent ops spam when a contact
+            # re-advertises frequently (e.g. every few seconds through a room server).
+            now = time.time()
+            if now - _advert_last_stored.get(pubkey, 0) >= _ADVERT_COOLDOWN:
+                http_post("/admin/ingest_message", {
+                    "fabric": "meshcore",
+                    "room_id": ROOM_ID,
+                    "src": pubkey,
+                    "kind": "advert",
+                    "text": name,
+                    "meta": {
+                        "adv_type": adv_type,
+                        "lat": lat,
+                        "lon": lon,
+                    },
+                })
+                _advert_last_stored[pubkey] = now
 
             # Also upsert into the mesh node table so it shows on the map
             node_num = int(pubkey[:8], 16) if len(pubkey) >= 8 else 0
@@ -908,31 +944,63 @@ async def run_agent(port: str) -> None:
 
         # Room session keepalive — re-login to any active room sessions before they expire.
         # Room server firmware drops idle clients; re-login every ROOM_KEEPALIVE_EVERY seconds.
+        # If the session was never confirmed (initial login failed), retry quickly (15s).
         for _prefix, _sess in list(_room_sessions.items()):
-            if now - _sess["last_login"] >= ROOM_KEEPALIVE_EVERY:
-                _ka_contact = _sess["contact"]
+            _ka_interval = 15.0 if not _sess.get("confirmed") else ROOM_KEEPALIVE_EVERY
+            if now - _sess["last_login"] >= _ka_interval:
+                # Refresh contact from mc.contacts to get latest path/routing info
+                _ka_contact = mc.get_contact_by_key_prefix(_prefix) or _sess["contact"]
+                _sess["contact"] = _ka_contact
                 _ka_path = _ka_contact.get("out_path_len", "?")
+
+                # Advertise ourselves first so the room server has our return path.
+                # Some room server firmware only responds to logins from discovered nodes.
+                # Timeout on send_advert is expected (radio doesn't always ACK in time);
+                # the advert is still broadcast over RF even if the library times out.
                 try:
-                    _ka_evt = await asyncio.wait_for(
-                        mc.commands.send_login_sync(
-                            _ka_contact, _sess["password"], min_timeout=5
-                        ),
-                        timeout=25,
-                    )
-                    _sess["last_login"] = time.time()
-                    _ka_prefix = (_ka_evt.payload or {}).get("pubkey_prefix", "") if _ka_evt else ""
-                    _ka_match  = _ka_prefix[:12] == _prefix[:12] if _ka_prefix else False
-                    if _ka_evt and _ka_match:
-                        _sess["confirmed"] = True
-                        log.info("room keepalive LOGIN_SUCCESS confirmed: %s (path_len=%s)", _prefix[:8], _ka_path)
-                    elif _ka_evt and not _ka_match:
-                        log.warning("room keepalive LOGIN_SUCCESS prefix mismatch: got %s expected %s (path_len=%s)",
-                                    _ka_prefix[:12], _prefix[:12], _ka_path)
-                    else:
-                        log.warning("room keepalive: no LOGIN_SUCCESS from %s (path_len=%s) — RF may not be reaching room server",
-                                    _prefix[:8], _ka_path)
-                except Exception as _exc:
-                    log.warning("room keepalive failed for %s: %r", _prefix[:8], _exc)
+                    await asyncio.wait_for(mc.commands.send_advert(flood=True), timeout=8)
+                    log.info("room keepalive: pre-login advert sent for %s", _prefix[:8])
+                except Exception as _adv_exc:
+                    log.debug("room keepalive: pre-advert %s: %r (likely still sent)", _prefix[:8], _adv_exc)
+                await asyncio.sleep(0.5)
+
+                async def _do_login(contact, password, timeout=25):
+                    try:
+                        return await asyncio.wait_for(
+                            mc.commands.send_login_sync(contact, password, min_timeout=5),
+                            timeout=timeout,
+                        )
+                    except asyncio.TimeoutError:
+                        log.warning("room keepalive: login timed out for %s (path_len=%s)", _prefix[:8], _ka_path)
+                        return None
+                    except Exception as exc:
+                        log.warning("room keepalive: login error for %s: %r", _prefix[:8], exc)
+                        return None
+
+                _ka_evt = await _do_login(_ka_contact, _sess["password"])
+                _sess["last_login"] = time.time()
+
+                # If primary password failed and it wasn't empty, try empty-string fallback.
+                # Some room server firmware builds use "" as the default password.
+                if _ka_evt is None and _sess["password"] != "":
+                    log.info("room keepalive: trying empty-password fallback for %s", _prefix[:8])
+                    _ka_evt = await _do_login(_ka_contact, "", timeout=15)
+                    if _ka_evt:
+                        log.info("room keepalive: empty password worked for %s — updating session", _prefix[:8])
+                        _sess["password"] = ""
+
+                _ka_prefix = (_ka_evt.payload or {}).get("pubkey_prefix", "") if _ka_evt else ""
+                _ka_match  = _ka_prefix[:12] == _prefix[:12] if _ka_prefix else False
+                if _ka_evt and _ka_match:
+                    _sess["confirmed"] = True
+                    log.info("room keepalive LOGIN_SUCCESS confirmed: %s (path_len=%s)", _prefix[:8], _ka_path)
+                elif _ka_evt and not _ka_match:
+                    log.warning("room keepalive LOGIN_SUCCESS prefix mismatch: got %s expected %s (path_len=%s)",
+                                _ka_prefix[:12], _prefix[:12], _ka_path)
+                else:
+                    log.warning("room keepalive: no LOGIN_SUCCESS from %s (path_len=%s, pwd=%r) — "
+                                "room server not responding; check password or firmware version",
+                                _prefix[:8], _ka_path, _sess["password"])
 
         # Drain TX queue
         try:

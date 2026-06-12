@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import sys
 import time
 import json
 import glob
@@ -9,13 +10,28 @@ import requests
 from pubsub import pub
 from meshtastic.serial_interface import SerialInterface
 
-RCP_API       = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
-RCP_AGENT_KEY = os.environ.get("RCP_AGENT_KEY", "")
+RCP_API              = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
+RCP_AGENT_KEY        = os.environ.get("RCP_AGENT_KEY", "")
+RCP_API_SECONDARY    = os.environ.get("RCP_API_SECONDARY", "").rstrip("/")
+RCP_AGENT_KEY_2      = os.environ.get("RCP_AGENT_KEY_SECONDARY", "")
 ROOM_ID       = os.environ.get("RCP_ROOM_ID", "ops")
 CHANNEL       = int(os.environ.get("RCP_MESH_CHAN", "0"))
 
 def _auth_headers() -> dict:
     return {"Authorization": f"Bearer {RCP_AGENT_KEY}"} if RCP_AGENT_KEY else {}
+
+def _auth_headers_2() -> dict:
+    return {"Authorization": f"Bearer {RCP_AGENT_KEY_2}"} if RCP_AGENT_KEY_2 else {}
+
+def _mirror(path: str, payload: dict) -> None:
+    """Fire-and-forget POST to the secondary API endpoint (if configured)."""
+    if not RCP_API_SECONDARY:
+        return
+    try:
+        requests.post(f"{RCP_API_SECONDARY}{path}", json=payload,
+                      headers=_auth_headers_2(), timeout=HTTP_TIMEOUT)
+    except Exception:
+        pass
 
 # If you know the port, set RCP_MESH_PORT=/dev/ttyACM0 (recommended)
 PORT = os.environ.get("RCP_MESH_PORT", "").strip()
@@ -45,6 +61,22 @@ def post_transport(sub_hex: str, status: str, meta: dict):
             print("[MESH] transport post failed:", r.status_code, r.text[:200], flush=True)
     except Exception as e:
         print("[MESH] transport post exception:", repr(e), flush=True)
+    _mirror(f"/admin/node/{sub_hex}/transport", payload)
+
+def post_transports_bulk(items: list):
+    """Post all node transport updates in a single API call."""
+    if not items:
+        return
+    url = f"{RCP_API}/admin/node/transports_bulk"
+    try:
+        r = requests.post(url, json={"items": items}, headers=_auth_headers(), timeout=max(HTTP_TIMEOUT, 30.0))
+        if r.status_code != 200:
+            print("[MESH] bulk transport post failed:", r.status_code, r.text[:200], flush=True)
+        else:
+            print(f"[MESH] bulk transport push OK (count={r.json().get('count', '?')})", flush=True)
+    except Exception as e:
+        print("[MESH] bulk transport post exception:", repr(e), flush=True)
+    _mirror("/admin/node/transports_bulk", {"items": items})
 
 def _port_valid_for_os(port: str) -> bool:
     """Return False if the port path is for a different OS (e.g. Linux path on Windows)."""
@@ -170,6 +202,7 @@ def post_ingest(text: str, src: str | None = None, dst: str | None = None, meta:
             print("[MESH] ingest failed:", r.status_code, r.text[:200], flush=True)
     except Exception as e:
         print("[MESH] ingest exception:", repr(e), flush=True)
+    _mirror("/admin/ingest_message", payload)
 
 def _push_radio_config(iface):
     """Serialize current device config and POST it to the rcpCodex cache."""
@@ -508,6 +541,7 @@ def post_nodes_directory(iface):
 
         print(f"[MESH] directory push: nodes={len(out)}", flush=True)
         r = requests.post(url, json=payload, headers=_auth_headers(), timeout=HTTP_TIMEOUT)
+        _mirror("/admin/meshtastic/nodes_upsert", payload)
         if r.status_code != 200:
             print("[MESH] directory push failed:", r.status_code, r.text[:200], flush=True)
             return
@@ -533,8 +567,12 @@ def on_receive(packet, interface):  # pubsub signature
     try:
         # packet example: {'from': 12345, 'to': 4294967295, 'decoded': {...}, 'rxRssi': -95, ...}
         decoded = packet.get("decoded") or {}
+        portnum = decoded.get("portnum", "")
         text = decoded.get("text")
+        # Log ALL received packets (not just text) so RF activity is visible
         if not text:
+            frm_d = packet.get("from", "?")
+            print(f"[MESH] pkt from mt:{frm_d} portnum={portnum} (no text)", flush=True)
             return
 
         frm = packet.get("from")  # nodeNum (int)
@@ -589,6 +627,7 @@ def poll_telemetry(iface):
     """
     Poll known nodes from the connected meshtastic radio and push into RCP transport meta.
     This is best-effort; different firmware versions expose slightly different fields.
+    Uses a single bulk API call instead of one-per-node to avoid DB lock contention.
     """
     try:
         nodes = getattr(iface, "nodes", None) or {}
@@ -596,11 +635,10 @@ def poll_telemetry(iface):
             return
 
         now = int(time.time())
+        bulk_items = []
 
         for node_key, info in list(nodes.items()):
             try:
-                # Meshtastic nodes dict keys look like "!849a8800"
-                # The real node number is in info["num"]
                 nnum = info.get("num")
                 if nnum is None:
                     continue
@@ -610,55 +648,46 @@ def poll_telemetry(iface):
 
             sub_hex = rcp_id_from_mt(nnum)
 
-            user = info.get("user") or {}
-            pos  = info.get("position") or {}
-            dev  = info.get("deviceMetrics") or {}
-            env  = info.get("environmentMetrics") or {}
+            user  = info.get("user") or {}
+            pos   = info.get("position") or {}
+            dev   = info.get("deviceMetrics") or {}
+            env   = info.get("environmentMetrics") or {}
             local = info.get("localStats") or {}
 
             meta = {
                 "node_key": node_key,
                 "node_num": nnum,
-
                 "shortName": user.get("shortName") or user.get("short_name"),
                 "longName": user.get("longName") or user.get("long_name"),
                 "hwModel": user.get("hwModel") or user.get("hw_model"),
                 "role": user.get("role"),
                 "macaddr": user.get("macaddr"),
-
                 "lastHeard": info["lastHeard"] if "lastHeard" in info else info.get("last_heard"),
                 "snr": info.get("snr"),
                 "rssi": info.get("rssi"),
                 "hops": (
-                info["hopsAway"] if "hopsAway" in info
-                else info["hops_away"] if "hops_away" in info
-                else info.get("hops")
+                    info["hopsAway"] if "hopsAway" in info
+                    else info["hops_away"] if "hops_away" in info
+                    else info.get("hops")
                 ),
-
                 "batteryLevel": dev["batteryLevel"] if "batteryLevel" in dev else dev.get("battery_level"),
                 "voltage": dev.get("voltage"),
                 "channelUtilization": dev["channelUtilization"] if "channelUtilization" in dev else dev.get("channel_utilization"),
                 "airUtilTx": dev["airUtilTx"] if "airUtilTx" in dev else dev.get("air_util_tx"),
                 "uptimeSeconds": dev.get("uptimeSeconds") or dev.get("uptime_seconds"),
-
                 "tx_count": local.get("numPacketsTx") if "numPacketsTx" in local else local.get("tx"),
                 "rx_count": local.get("numPacketsRx") if "numPacketsRx" in local else local.get("rx"),
-
-                # position can be either latitude/longitude or latitudeI/longitudeI; you have both in output
                 "lat": pos.get("latitude") or pos.get("lat"),
                 "lon": pos.get("longitude") or pos.get("lon"),
                 "alt": pos.get("altitude") or pos.get("alt"),
                 "pos_time": pos.get("time"),
                 "locationSource": pos.get("locationSource"),
-
                 "temp": env.get("temperature"),
                 "humidity": env.get("relativeHumidity") or env.get("humidity"),
                 "pressure": env.get("barometricPressure") or env.get("pressure"),
-
                 "seen_at": now,
             }
 
-            # Status heuristic: UP if heard in last 3 minutes, otherwise degraded
             lh = meta.get("lastHeard")
             try:
                 age = now - int(lh) if lh else 999999
@@ -667,7 +696,17 @@ def poll_telemetry(iface):
 
             status = "up" if age <= 180 else "degraded"
 
-            post_transport(sub_hex, status=status, meta=meta)
+            bulk_items.append({
+                "sub_hex":    sub_hex,
+                "transport":  "meshtastic",
+                "status":     status,
+                "quality":    None,
+                "latency_ms": None,
+                "hop_count":  meta.get("hops"),
+                "meta":       meta,
+            })
+
+        post_transports_bulk(bulk_items)
 
     except Exception:
         traceback.print_exc()
@@ -929,7 +968,17 @@ def main():
                     print(f"[MESH] Port denied ({_perm_fail_count}/5) — waiting {wait}s for driver to finish initializing...", flush=True)
                     time.sleep(wait)
             else:
+                # Serial disconnect leaves the meshtastic library in a broken
+                # state where config reads work but packet callbacks stop firing.
+                # Full process restart gives a clean library init on next attempt.
+                print("[MESH] Serial disconnect — restarting process for clean reconnect...", flush=True)
                 time.sleep(POLL_RECONNECT_SEC)
+                try:
+                    if iface is not None:
+                        iface.close()
+                except Exception:
+                    pass
+                os.execv(sys.executable, [sys.executable] + sys.argv)
         finally:
             try:
                 if iface is not None:

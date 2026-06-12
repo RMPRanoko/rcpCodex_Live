@@ -402,7 +402,7 @@ UI_HTML = r"""<!doctype html>
       <h3 style="margin:0 0 12px; color:#e0e0e0;">Join Room Server</h3>
       <p id="mc-join-name" style="color:#aaa; font-size:13px; margin:0 0 12px;"></p>
       <label style="font-size:12px; color:#888;">Password</label>
-      <input id="mc-join-pw" value="hello" style="display:block; width:100%; margin:4px 0 16px; padding:8px; background:#0d0d1a; border:1px solid #444; border-radius:6px; color:#e0e0e0; font-size:13px; box-sizing:border-box;" />
+      <input id="mc-join-pw" value="" placeholder="leave blank for no password" style="display:block; width:100%; margin:4px 0 16px; padding:8px; background:#0d0d1a; border:1px solid #444; border-radius:6px; color:#e0e0e0; font-size:13px; box-sizing:border-box;" />
       <div id="mc-join-status" style="min-height:18px; font-size:12px; margin-bottom:10px;"></div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
         <button class="btn" onclick="mcJoinCancel()">Cancel</button>
@@ -1060,8 +1060,8 @@ UI_HTML = r"""<!doctype html>
           <div class="rc-section-title">Room Passwords</div>
           <div class="rc-row">
             <label>Guest Password</label>
-            <input type="text" id="mc_room_password" class="rc-input" placeholder="e.g. hello" />
-            <span class="muted" style="font-size:11px; margin-left:6px;">Default: hello</span>
+            <input type="text" id="mc_room_password" class="rc-input" placeholder="leave blank for no password" />
+            <span class="muted" style="font-size:11px; margin-left:6px;">Default: empty (no password)</span>
           </div>
           <div class="rc-row">
             <label>Admin Password</label>
@@ -2385,6 +2385,10 @@ function meshRoomIdFor(fabric, node) {
   const f = (fabric || "").toLowerCase();
   const key = node.node_id || node.node_num || node.selector || node.short_name || node.long_name;
   if (!key) return null;
+  if (f === "meshcore") {
+    // Must match ingest_dm's dm_mc_{full_key[:12]} format exactly
+    return `dm_mc_${String(key).slice(0, 12)}`;
+  }
   const normalized = String(key).replace(/[^a-zA-Z0-9_-]/g, "_");
   return `dm_${f}_${normalized}`;
 }
@@ -3045,7 +3049,7 @@ function renderMcRoomServers(adverts) {
         <span style="font-weight:600; color:#7fff7f;">${name}</span>
         <span class="badge" style="background:#1a3a1a; color:#7fff7f; font-size:10px; margin-left:6px;">Room Server</span>
         <span class="muted" style="font-size:11px; margin-left:8px;">${freq} · ${ago_} ago</span>
-        <div style="font-size:10px; color:#666; margin-top:2px;">Default guest password: <code>hello</code> · admin: <code>password</code></div>
+        <div style="font-size:10px; color:#666; margin-top:2px;">Leave blank for no password (most room servers). Admin password: <code>password</code></div>
       </div>
       <button class="btn" style="font-size:11px; background:#1a3a2a; color:#7fff7f;"
         onclick="mcJoinRoom('${esc(r.src||'')}','${name}')">Join →</button>
@@ -3126,7 +3130,7 @@ async function mcSendAdvert() {
 function mcJoinRoom(contactKey, name) {
   _mcJoinKey = contactKey;
   document.getElementById("mc-join-name").textContent = `Connect to: ${name}`;
-  document.getElementById("mc-join-pw").value = "hello";
+  document.getElementById("mc-join-pw").value = "";
   document.getElementById("mc-join-status").textContent = "";
   document.getElementById("mc-join-status").style.color = "#aaa";
   const btn = document.getElementById("mc-join-confirm-btn");
@@ -3139,7 +3143,7 @@ function mcJoinCancel() {
 }
 
 async function mcJoinConfirm() {
-  const pw     = document.getElementById("mc-join-pw").value.trim() || "hello";
+  const pw     = document.getElementById("mc-join-pw").value.trim();
   const status = document.getElementById("mc-join-status");
   const btn    = document.getElementById("mc-join-confirm-btn");
   if (btn) { btn.textContent = "Joining…"; btn.disabled = true; }

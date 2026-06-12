@@ -35,6 +35,10 @@ services:
       RCP_HTTP_TIMEOUT: 10.0
       RCP_DIR_EVERY: 15
       RCP_TELEMETRY_EVERY: 15
+      # Optional: also mirror data to a hosted panel.
+      # Set RCP_API_SECONDARY and RCP_AGENT_KEY_SECONDARY in .env to enable.
+      RCP_API_SECONDARY: ${RCP_API_SECONDARY:-}
+      RCP_AGENT_KEY_SECONDARY: ${RCP_AGENT_KEY_SECONDARY:-}
     volumes:
       - /dev:/dev
 
@@ -58,6 +62,10 @@ services:
       RCP_HTTP_TIMEOUT: 10.0
       RCP_MC_DIR_EVERY: 120
       RCP_MC_TEL_EVERY: 120
+      # Optional: also mirror data to a hosted panel.
+      # Set RCP_API_SECONDARY and RCP_AGENT_KEY_SECONDARY in .env to enable.
+      RCP_API_SECONDARY: ${RCP_API_SECONDARY:-}
+      RCP_AGENT_KEY_SECONDARY: ${RCP_AGENT_KEY_SECONDARY:-}
     volumes:
       - /dev:/dev
 
