@@ -1489,6 +1489,24 @@ def ingest_message(body: IngestMsgIn):
                     meta={}
                 )
 
+            # ---- Dedup: skip room server echo of operator-sent message ----
+            # When a meshcore room server relays a message back to the Pi, it arrives as a
+            # CONTACT_MSG_RECV with src=room_server_prefix and room_id=dm_mc_{prefix}.
+            # room_send() already stored it with src="operator" — skip the echo.
+            if (fabric == "meshcore"
+                    and rid.startswith("dm_mc_")
+                    and body.src
+                    and body.src != "operator"
+                    and rid == f"dm_mc_{body.src[:12]}"):
+                cutoff = now - 60
+                _echo = keyring_store.db.execute(
+                    "SELECT 1 FROM rcp_message WHERE room_id=? AND body=? AND src='operator' AND ts>=? LIMIT 1",
+                    (rid, text, cutoff)
+                ).fetchone()
+                if _echo:
+                    keyring_store.db.commit()
+                    return {"ok": True, "msg_id": msg_id, "dedup": True}
+
             # ---- Insert message ----
             msg_kind = (body.kind or "text").strip() or "text"
             keyring_store.db.execute("""
