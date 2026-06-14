@@ -123,6 +123,9 @@ async def hosted_session_guard(request: Request, call_next):
     if AGENT_KEY and request.url.path.startswith("/admin/"):
         if request.headers.get("authorization") == f"Bearer {AGENT_KEY}":
             return await call_next(request)
+    # Allow loopback (docker exec / internal health scripts) on all paths
+    if request.client and request.client.host in ("127.0.0.1", "::1"):
+        return await call_next(request)
     if request.headers.get("upgrade", "").lower() == "websocket":
         email = _verify_session_cookie(request.cookies.get("rcp_session", ""))
         if not email:
@@ -3499,10 +3502,12 @@ def tam_issue(payload: TamIssueIn):
             hdrs = {"Content-Type": "application/cbor"}
             if _fed_config.get("api_key"):
                 hdrs["X-RCP-Key"] = _fed_config["api_key"]
-            _requests.post(relay_url.rstrip("/") + "/relay/tams",
-                           data=blob, headers=hdrs, timeout=5)
-        except Exception:
-            pass
+            r = _requests.post(relay_url.rstrip("/") + "/relay/tams",
+                               data=blob, headers=hdrs, timeout=5)
+            if r.status_code != 200:
+                log.warning("TAM relay push %s failed: %d %s", tam.id.hex()[:16], r.status_code, r.text[:80])
+        except Exception as exc:
+            log.warning("TAM relay push %s exception: %r", tam.id.hex()[:16], exc)
 
     return {"ok": True, "tam_id": tam.id.hex()}
 
