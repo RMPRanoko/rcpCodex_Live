@@ -6,96 +6,121 @@ UI_HTML = r"""<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RCP Control Center</title>
   <style>
-    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 16px; }
+    :root {
+      --bg:        #0d0d1a;
+      --surface:   #13132b;
+      --surface2:  #1a1a3a;
+      --border:    #2a2a4a;
+      --border2:   #3a3a5a;
+      --text:      #e2e8f0;
+      --muted-col: #8892a4;
+      --accent:    #06b6d4;
+      --success:   #22c55e;
+      --warn-col:  #f59e0b;
+      --danger:    #ef4444;
+      --btn-bg:    #1e1e3f;
+      --btn-hover: #2a2a5a;
+      --active:    #1e3a5f;
+      --active-border: #06b6d4;
+    }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 16px;
+           background: var(--bg); color: var(--text); }
     .row { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
-    .card { border: 1px solid #ddd; border-radius: 12px; padding: 12px; }
+    .card { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--surface); }
     h2 { margin: 0 0 8px 0; font-size: 16px; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th, td { text-align: left; padding: 6px; border-bottom: 1px solid #eee; vertical-align: top; }
-    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #ccc; font-size: 11px; }
-    .TRUSTED { border-color: #3aa655; color: #2a8b45; }
-    .NEUTRAL { border-color: #2266cc; color: #2266cc; }
-    .UNKNOWN { border-color: #999; color: #666; }
-    .FLAGGED { border-color: #cc7700; color: #cc7700; background: rgba(204,119,0,.06); }
+    th { text-align: left; padding: 6px; border-bottom: 1px solid var(--border2); vertical-align: top;
+         background: var(--surface2); color: var(--muted-col); font-size: 11px; text-transform: uppercase; letter-spacing:.03em; }
+    td { text-align: left; padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tr:hover > td { background: var(--surface2); }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border2); font-size: 11px; }
+    .TRUSTED { border-color: #22c55e; color: #22c55e; }
+    .NEUTRAL { border-color: #06b6d4; color: #06b6d4; }
+    .UNKNOWN { border-color: var(--border2); color: var(--muted-col); }
+    .FLAGGED { border-color: #f59e0b; color: #f59e0b; background: rgba(245,158,11,.08); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-    .muted { color: #666; }
+    .muted { color: var(--muted-col); }
     .link { cursor: pointer; text-decoration: underline; text-decoration-style: dotted; }
     .layout { display: grid; grid-template-columns: 1fr 420px; gap: 16px; }
     .drawer { position: sticky; top: 16px; height: calc(100vh - 32px); overflow: auto; }
     .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; font-size: 12px; }
-    .sep { height: 1px; background: #eee; margin: 10px 0; }
-    pre { background: #fafafa; border: 1px solid #eee; border-radius: 10px; padding: 10px; overflow: auto; font-size: 11px; }
-    button { border: 1px solid #ddd; background: white; border-radius: 10px; padding: 6px 10px; cursor: pointer; }
-    .EXP { border-color: #cc8a00; }
+    .sep { height: 1px; background: var(--border); margin: 10px 0; }
+    pre { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; overflow: auto; font-size: 11px; color: var(--text); }
+    button { border: 1px solid var(--border2); background: var(--btn-bg); color: var(--text);
+             border-radius: 10px; padding: 6px 10px; cursor: pointer; }
+    button:hover { background: var(--btn-hover); }
+    input, select, textarea { background: var(--surface2); color: var(--text); border: 1px solid var(--border2);
+                               border-radius: 8px; padding: 5px 8px; font-size: 12px; }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+    .EXP { border-color: #f59e0b; }
     .badge { display:inline-block; padding:2px 8px; border:1px solid rgba(255,255,255,.15); border-radius:999px; font-size:11px; margin-right:6px; }
-    .btn { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.16); padding:6px 10px; border-radius:10px; cursor:pointer; }
-    .btn:hover { background:rgba(255,255,255,.12); }
-    #rcp_nodes thead th { position: sticky; top: 0; background: white; z-index: 1; }
-    @keyframes dash {
-    to { stroke-dashoffset: -80; }
-    }
+    .btn { background:var(--btn-bg); border:1px solid var(--border2); color:var(--text); padding:6px 10px; border-radius:10px; cursor:pointer; }
+    .btn:hover { background:var(--btn-hover); border-color:var(--accent); }
+    #rcp_nodes thead th { position: sticky; top: 0; background: var(--surface2); z-index: 1; }
+    @keyframes dash { to { stroke-dashoffset: -80; } }
     .pathPulse {
-      stroke-dasharray: 10 8;
-      stroke-dashoffset: 0;
-      animation: dash 1.2s linear infinite;
-      filter: url(#glow);
+      stroke-dasharray: 10 8; stroke-dashoffset: 0;
+      animation: dash 1.2s linear infinite; filter: url(#glow);
     }
     .edgeDim { opacity: 0.30; }
     .edgeNorm { opacity: 0.55; }
     .nodeLabel { pointer-events:none; }
-  #gpsmap {
-  height: 360px;
-  border: 1px solid #eee;
-  border-radius: 12px;
-  overflow: hidden;
-}
-.leaflet-popup-content {
-  font-size: 12px;
-  line-height: 1.45;
-}
-.mesh-fab-tab {
-  border: 1px solid #ddd; background: white; border-radius: 10px;
-  padding: 5px 10px; cursor: pointer; font-size: 12px; color: #555;
-}
-.mesh-fab-tab:hover { background: #f5f5f5; }
-.mesh-fab-tab.active {
-  background: #1a1a2e; color: white; border-color: #1a1a2e;
-}
-.main-tab {
-  border: none; background: transparent; border-bottom: 3px solid transparent;
-  padding: 8px 16px; cursor: pointer; font-size: 13px; font-weight: 500; color: #555;
-  margin-bottom: -2px;
-}
-.main-tab:hover { color: #1a1a2e; }
-.main-tab.active { color: #1a1a2e; border-bottom-color: #1a1a2e; }
-.radio-sub-tab {
-  border: 1px solid #ddd; background: white; border-radius: 8px;
-  padding: 5px 12px; cursor: pointer; font-size: 12px; color: #555; white-space: nowrap;
-}
-.radio-sub-tab:hover { background: #f5f5f5; }
-.radio-sub-tab.active { background: #1a1a2e; color: white; border-color: #1a1a2e; }
-.mc-sub-tab {
-  padding: 4px 12px; font-size: 12px; border-radius: 6px;
-  border: 1px solid #ccc; cursor: pointer; background: white; color: #333;
-}
-.mc-sub-tab:hover { background: #f5f5f5; }
-.mc-sub-tab.active { background: #1a1a2e; color: white; border-color: #1a1a2e; }
-.rc-section { margin-bottom: 18px; }
-.rc-section-title { font-size: 12px; font-weight: 600; color: #444; text-transform: uppercase;
-  letter-spacing: .04em; margin-bottom: 10px; padding-bottom: 5px; border-bottom: 1px solid #eee; }
-.rc-row { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; flex-wrap: wrap; }
-.rc-row > label:first-child { width: 148px; flex-shrink: 0; font-size: 12px; font-weight: 500; color: #333; }
-.rc-row .rc-hint { font-size: 11px; color: #888; flex: 1; min-width: 0; }
-.rc-select, .rc-input { padding: 5px 8px; border: 1px solid #ccc; border-radius: 8px; font-size: 12px; background: white; }
-.rc-input-sm { width: 70px; }
-.toggle { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
-.toggle input { opacity: 0; width: 0; height: 0; }
-.toggle .slider { position: absolute; cursor: pointer; inset: 0; background: #ccc;
-  border-radius: 20px; transition: .2s; }
-.toggle .slider:before { position: absolute; content: ""; height: 14px; width: 14px;
-  left: 3px; bottom: 3px; background: white; border-radius: 50%; transition: .2s; }
-.toggle input:checked + .slider { background: #2563eb; }
-.toggle input:checked + .slider:before { transform: translateX(18px); }
+    #gpsmap { height: 360px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    .leaflet-popup-content { font-size: 12px; line-height: 1.45; }
+    .leaflet-popup-content-wrapper, .leaflet-popup-tip {
+      background: var(--surface2); color: var(--text); border: 1px solid var(--border2);
+    }
+    .mesh-fab-tab {
+      border: 1px solid var(--border2); background: var(--btn-bg); border-radius: 10px;
+      padding: 5px 10px; cursor: pointer; font-size: 12px; color: var(--muted-col);
+    }
+    .mesh-fab-tab:hover { background: var(--btn-hover); color: var(--text); }
+    .mesh-fab-tab.active { background: var(--active); color: var(--accent); border-color: var(--accent); }
+    .main-tab {
+      border: none; background: transparent; border-bottom: 3px solid transparent;
+      padding: 8px 16px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--muted-col);
+      margin-bottom: -2px;
+    }
+    .main-tab:hover { color: var(--text); }
+    .main-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .radio-sub-tab {
+      border: 1px solid var(--border2); background: var(--btn-bg); border-radius: 8px;
+      padding: 5px 12px; cursor: pointer; font-size: 12px; color: var(--muted-col); white-space: nowrap;
+    }
+    .radio-sub-tab:hover { background: var(--btn-hover); color: var(--text); }
+    .radio-sub-tab.active { background: var(--active); color: var(--accent); border-color: var(--accent); }
+    .mc-sub-tab {
+      padding: 4px 12px; font-size: 12px; border-radius: 6px;
+      border: 1px solid var(--border2); cursor: pointer; background: var(--btn-bg); color: var(--muted-col);
+    }
+    .mc-sub-tab:hover { background: var(--btn-hover); color: var(--text); }
+    .mc-sub-tab.active { background: var(--active); color: var(--accent); border-color: var(--accent); }
+    .rc-section { margin-bottom: 18px; }
+    .rc-section-title { font-size: 12px; font-weight: 600; color: var(--muted-col); text-transform: uppercase;
+      letter-spacing: .04em; margin-bottom: 10px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
+    .rc-row { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; flex-wrap: wrap; }
+    .rc-row > label:first-child { width: 148px; flex-shrink: 0; font-size: 12px; font-weight: 500; color: var(--text); }
+    .rc-row .rc-hint { font-size: 11px; color: var(--muted-col); flex: 1; min-width: 0; }
+    .rc-select, .rc-input { padding: 5px 8px; border: 1px solid var(--border2); border-radius: 8px; font-size: 12px;
+                            background: var(--surface2); color: var(--text); }
+    .rc-input-sm { width: 70px; }
+    .toggle { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
+    .toggle input { opacity: 0; width: 0; height: 0; }
+    .toggle .slider { position: absolute; cursor: pointer; inset: 0; background: var(--border2);
+      border-radius: 20px; transition: .2s; }
+    .toggle .slider:before { position: absolute; content: ""; height: 14px; width: 14px;
+      left: 3px; bottom: 3px; background: var(--text); border-radius: 50%; transition: .2s; }
+    .toggle input:checked + .slider { background: var(--accent); }
+    .toggle input:checked + .slider:before { transform: translateX(18px); }
+    /* Modal overlay */
+    .modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:9998; display:flex; align-items:center; justify-content:center; }
+    .modal-box { background:var(--surface); border:1px solid var(--border2); border-radius:14px; padding:24px; min-width:300px; max-width:520px; width:90%; }
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
   </style>
   <link
   rel="stylesheet"
@@ -113,7 +138,7 @@ UI_HTML = r"""<!doctype html>
   <h1 style="margin:0 0 4px 0;">RCP Control Center</h1>
   <div class="muted" id="status">Loading…</div>
 
-  <nav id="main-tabs" style="display:flex; gap:2px; margin:10px 0 0 0; border-bottom:2px solid #eee; padding-bottom:0; flex-wrap:wrap;">
+  <nav id="main-tabs" style="display:flex; gap:2px; margin:10px 0 0 0; border-bottom:2px solid var(--border2); padding-bottom:0; flex-wrap:wrap;">
     <button class="main-tab active" data-tab="dashboard">Dashboard</button>
     <button class="main-tab" data-tab="mesh">Mesh</button>
     <button class="main-tab" data-tab="mc-chat">MC Chat</button>
@@ -177,17 +202,17 @@ UI_HTML = r"""<!doctype html>
       <div style="font-size:13px; font-weight:600;">Federation Relay</div>
       <div class="muted" style="font-size:12px;">Share trust data with the global RemappedProtocol network</div>
     </div>
-    <div id="fedTierBadge" style="display:none; font-size:11px; font-weight:700; padding:2px 8px; border-radius:20px; background:#e8f5e9; color:#2e7d32; border:1px solid #a5d6a7;">FREE</div>
+    <div id="fedTierBadge" style="display:none; font-size:11px; font-weight:700; padding:2px 8px; border-radius:20px; background:#1a3a1a; color:#22c55e; border:1px solid #2a5a2a;">FREE</div>
     <a href="https://portal.remappedprotocol.org" target="_blank" style="font-size:11px; color:#4a9eff; text-decoration:none; white-space:nowrap;">Register / Get API key →</a>
   </div>
   <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
     <div>
-      <div style="font-size:11px; color:#888; margin-bottom:3px;">Relay URL</div>
-      <input id="fedRelayUrl" placeholder="https://relay.remappedprotocol.org" style="width:100%; box-sizing:border-box; padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;" />
+      <div style="font-size:11px; color:var(--muted-col); margin-bottom:3px;">Relay URL</div>
+      <input id="fedRelayUrl" placeholder="https://relay.remappedprotocol.org" style="width:100%; box-sizing:border-box; padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:12px;" />
     </div>
     <div>
-      <div style="font-size:11px; color:#888; margin-bottom:3px;">API Key</div>
-      <input id="fedApiKey" type="password" placeholder="rcp_…" style="width:100%; box-sizing:border-box; padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;" />
+      <div style="font-size:11px; color:var(--muted-col); margin-bottom:3px;">API Key</div>
+      <input id="fedApiKey" type="password" placeholder="rcp_…" style="width:100%; box-sizing:border-box; padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:12px;" />
     </div>
   </div>
   <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -210,14 +235,14 @@ UI_HTML = r"""<!doctype html>
           Signed TAMs are pushed to the relay and visible to all federation instances.
         </div>
   <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-    <input id="q" placeholder="Search (id, label, zone)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-        <select id="sort" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+    <input id="q" placeholder="Search (id, label, zone)…" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;" />
+        <select id="sort" style="padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;">
               <option value="last">Sort: last seen</option>
               <option value="score">Sort: trust score</option>
               <option value="tams">Sort: tam count</option>
         </select>
         </div>
-        <div style="max-height: 420px; overflow:auto; border:1px solid #eee; border-radius:12px;">
+        <div style="max-height: 420px; overflow:auto; border:1px solid var(--border); border-radius:12px;">
   <table id="subjects">
     <thead><tr>
         <th>ID</th><th>Src</th><th>Label</th><th>Zone</th><th>Role</th>
@@ -240,7 +265,7 @@ UI_HTML = r"""<!doctype html>
           <div class="muted" style="font-size:12px;">Observed telemetry (Reticulum/agents)</div>
         </div>
         <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-  <input id="q_rcp" placeholder="Search RCP (id or name)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <input id="q_rcp" placeholder="Search RCP (id or name)…" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;" />
 </div>
 <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin: 0 0 10px 0; font-size:12px;">
   <label><input type="checkbox" id="rcp_filter_pinned"> pinned</label>
@@ -248,7 +273,7 @@ UI_HTML = r"""<!doctype html>
   <label><input type="checkbox" id="rcp_filter_gateway"> gateway</label>
   <label><input type="checkbox" id="rcp_filter_stale"> stale</label>
 </div>
-        <div style="max-height: 260px; overflow:auto; border:1px solid #eee; border-radius:12px;">
+        <div style="max-height: 260px; overflow:auto; border:1px solid var(--border); border-radius:12px;">
           <table id="rcp_nodes">
             <thead><tr>
                   <th>ID</th><th>Name</th><th>State</th><th>Transports</th><th>Last</th>
@@ -298,7 +323,7 @@ UI_HTML = r"""<!doctype html>
   <label class="muted" style="font-size:12px; display:flex; gap:6px; align-items:center;">
     <input type="checkbox" id="mesh_hide_stale" checked />Hide stale
   </label>
-  <select id="mesh_fresh_window" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+  <select id="mesh_fresh_window" style="padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;">
     <option value="300">Fresh ≤ 5m</option>
     <option value="1800" selected>Fresh ≤ 30m</option>
     <option value="7200">Fresh ≤ 2h</option>
@@ -310,7 +335,7 @@ UI_HTML = r"""<!doctype html>
   <button class="mesh-fab-tab" data-fabric="lxmf" style="white-space:nowrap;">🔗 Reticulum/LXMF</button>
 </div>
 <label class="muted" style="font-size:12px;">Mode</label>
-<select id="mesh_view_mode" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+<select id="mesh_view_mode" style="padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;">
   <option value="directory" selected>Directory</option>
   <option value="heard">RF heard</option>
 </select>
@@ -321,19 +346,19 @@ UI_HTML = r"""<!doctype html>
 <div class="muted" style="margin-bottom:8px;">Live positions for GPS-capable nodes</div>
 <div id="gpsmap"></div>
 <div id="gpsmap_msg" class="muted" style="margin-top:8px;"></div>
-<div id="mesh_dir" style="max-height: 360px; overflow:auto; border:1px solid #eee; border-radius:12px;"></div>
+<div id="mesh_dir" style="max-height: 360px; overflow:auto; border:1px solid var(--border); border-radius:12px;"></div>
 <div class="sep"></div>
 <h2 style="font-size:14px;margin:0 0 6px 0;">Mesh directory</h2>
 <div class="muted" style="margin-bottom:8px;">Names/models/hops/GPS seen via gateway</div>
 <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-  <input id="q_mesh" placeholder="Search mesh (name, id, num)…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-  <select id="sort_mesh" style="padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+  <input id="q_mesh" placeholder="Search mesh (name, id, num)…" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;" />
+  <select id="sort_mesh" style="padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;">
     <option value="last">Sort: last heard</option>
     <option value="hops">Sort: hops</option>
     <option value="name">Sort: name</option>
   </select>
 </div>
-<div style="max-height: 340px; overflow:auto; border:1px solid #eee; border-radius:12px;">
+<div style="max-height: 340px; overflow:auto; border:1px solid var(--border); border-radius:12px;">
   <table id="mesh_nodes">
     <thead><tr><th>Node</th><th>Name</th><th>HW</th><th>Hops</th><th>Last</th><th>DM</th></tr></thead>
     <tbody></tbody>
@@ -343,7 +368,7 @@ UI_HTML = r"""<!doctype html>
   </div>
 </div><!-- /panel-mesh -->
 
-<div id="mesh-node-card" style="display:none; position:fixed; bottom:24px; right:24px; z-index:1000; width:288px; background:white; border:1px solid #e0e0e0; border-radius:14px; box-shadow:0 4px 24px rgba(0,0,0,0.15); padding:16px 16px 14px 16px;">
+<div id="mesh-node-card" style="display:none; position:fixed; bottom:24px; right:24px; z-index:1000; width:288px; background:var(--surface2); border:1px solid var(--border2); border-radius:14px; box-shadow:0 4px 24px rgba(0,0,0,0.5); padding:16px 16px 14px 16px;">
   <button id="mesh-node-card-close" style="position:absolute;top:10px;right:12px;background:none;border:none;font-size:16px;cursor:pointer;color:#aaa;line-height:1;">✕</button>
   <div id="mesh-node-card-body"></div>
 </div>
@@ -401,7 +426,7 @@ UI_HTML = r"""<!doctype html>
     <div style="background:#1a1a2e; border:1px solid #333; border-radius:12px; padding:24px; min-width:320px; max-width:440px;">
       <h3 style="margin:0 0 12px; color:#e0e0e0;">Join Room Server</h3>
       <p id="mc-join-name" style="color:#aaa; font-size:13px; margin:0 0 12px;"></p>
-      <label style="font-size:12px; color:#888;">Password</label>
+      <label style="font-size:12px; color:var(--muted-col);">Password</label>
       <input id="mc-join-pw" value="" placeholder="leave blank for no password" style="display:block; width:100%; margin:4px 0 16px; padding:8px; background:#0d0d1a; border:1px solid #444; border-radius:6px; color:#e0e0e0; font-size:13px; box-sizing:border-box;" />
       <div id="mc-join-status" style="min-height:18px; font-size:12px; margin-bottom:10px;"></div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
@@ -420,20 +445,20 @@ UI_HTML = r"""<!doctype html>
   <div class="muted" style="font-size:12px;">Unified chat</div>
 </div>
 <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
-  <input id="room_id" placeholder="room_id (e.g. ops)" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
-  <input id="room_name" placeholder="name" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+  <input id="room_id" placeholder="room_id (e.g. ops)" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;" />
+  <input id="room_name" placeholder="name" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;" />
   <button id="btnRoomCreate" class="btn">Create</button>
 </div>
 <div style="display:flex; gap:12px;">
   <div style="width:200px; flex-shrink:0;">
     <div class="muted" style="margin-bottom:6px;">Rooms</div>
-    <div id="room_list" style="border:1px solid #eee; border-radius:12px; max-height:460px; overflow:auto;"></div>
+    <div id="room_list" style="border:1px solid var(--border); border-radius:12px; max-height:460px; overflow:auto;"></div>
   </div>
   <div style="flex:1;">
     <div class="muted" style="margin-bottom:6px;">Chat</div>
-    <div id="room_chat" style="border:1px solid #eee; border-radius:12px; height:400px; overflow:auto; padding:10px; background:#fafafa;"></div>
+    <div id="room_chat" style="border:1px solid var(--border); border-radius:12px; height:400px; overflow:auto; padding:10px; background:var(--surface);"></div>
     <div style="display:flex; gap:8px; margin-top:8px;">
-      <input id="room_text" placeholder="Type a message…" style="flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;" />
+      <input id="room_text" placeholder="Type a message…" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;" />
       <button id="btnRoomSend" class="btn">Send</button>
     </div>
     <div id="room_msg" class="muted" style="margin-top:6px;"></div>
@@ -449,7 +474,7 @@ UI_HTML = r"""<!doctype html>
     <div class="muted" style="margin-bottom:10px; font-size:12px;">Flash firmware directly from this control panel — no Chrome required. Flashing runs server-side on the Pi via esptool.</div>
 
     <!-- Radio Port Assignment -->
-    <div class="card" style="margin-bottom:12px; background:#f8f9fa; border:1px solid #ddd;">
+    <div class="card" style="margin-bottom:12px; background:var(--surface2); border:1px solid var(--border);">
       <h3 style="margin:0 0 8px 0; font-size:14px;">📌 Radio Port Assignment</h3>
       <div class="muted" style="font-size:12px; margin-bottom:10px;">
         Set the serial port for each radio agent. Use the stable <code>/dev/serial/by-id/…</code> paths — they don't change when you switch USB ports.
@@ -458,16 +483,16 @@ UI_HTML = r"""<!doctype html>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:8px;">
         <div>
           <div class="muted" style="font-size:11px; margin-bottom:3px;">Meshtastic Port</div>
-          <input id="rp_meshtastic" placeholder="/dev/serial/by-id/…" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
+          <input id="rp_meshtastic" placeholder="/dev/serial/by-id/…" style="padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
         </div>
         <div>
           <div class="muted" style="font-size:11px; margin-bottom:3px;">Meshcore Port</div>
-          <input id="rp_meshcore" placeholder="/dev/serial/by-id/…" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
+          <input id="rp_meshcore" placeholder="/dev/serial/by-id/…" style="padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
         </div>
       </div>
       <div style="margin-bottom:8px;">
         <div class="muted" style="font-size:11px; margin-bottom:3px;">Meshcore Device Type</div>
-        <select id="rp_mc_type" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+        <select id="rp_mc_type" style="padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;">
           <option value="1">📡 Companion (CLI) — default</option>
           <option value="2">🔁 Repeater</option>
           <option value="3">🏠 Room Server</option>
@@ -479,7 +504,7 @@ UI_HTML = r"""<!doctype html>
         <button id="rp_save_btn" class="btn" style="white-space:nowrap;">💾 Save</button>
         <span id="rp_status" class="muted" style="font-size:12px;"></span>
       </div>
-      <div id="rp_port_list" style="margin-top:8px; font-size:12px; color:#555;"></div>
+      <div id="rp_port_list" style="margin-top:8px; font-size:12px; color:var(--muted-col);"></div>
     </div>
 
     <!-- Hosted instance notice (shown via JS when data-hosted="1") -->
@@ -516,7 +541,7 @@ UI_HTML = r"""<!doctype html>
     <div id="flash_local_only">
 
     <!-- DFU / bootloader guidance -->
-    <div style="background:#e8f4fd; border:1px solid #90caf9; border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:12px;">
+    <div style="background:#0d1f2d; border:1px solid #1e4a70; border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:12px;">
       <b>Before flashing:</b> most ESP32 radios need to be put in bootloader mode first.
       Hold the <b>BOOT / PRG / USER</b> button on the radio, plug in USB while holding it, then release.
       T-Beam users: hold the power button during USB connection.
@@ -529,7 +554,7 @@ UI_HTML = r"""<!doctype html>
         <div class="kv">
           <span class="muted">Serial Port</span>
           <div style="display:flex; gap:6px;">
-            <select id="flash_port" style="flex:1; padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;"><option value="">— select port —</option></select>
+            <select id="flash_port" style="flex:1; padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;"><option value="">— select port —</option></select>
             <button class="btn" id="flash_scan_ports" style="white-space:nowrap;">Scan</button>
           </div>
 
@@ -546,15 +571,15 @@ UI_HTML = r"""<!doctype html>
           </div>
 
           <span class="muted">Release</span>
-          <select id="flash_release" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;"><option value="">— loading —</option></select>
+          <select id="flash_release" style="padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px; width:100%;"><option value="">— loading —</option></select>
           <div id="flash_stability_note" style="display:none; font-size:11px; padding:6px 10px; border-radius:8px; margin-top:2px;"></div>
 
           <span class="muted">Your Device</span>
           <div id="flash_board_search_wrap" style="display:none; margin-bottom:4px;">
-            <input id="flash_board_search" placeholder="Search (e.g. heltec v3, tbeam, t-echo)…" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
+            <input id="flash_board_search" placeholder="Search (e.g. heltec v3, tbeam, t-echo)…" style="padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px; width:100%; box-sizing:border-box;" />
             <div id="flash_board_count" class="muted" style="font-size:11px; margin-top:3px;"></div>
           </div>
-          <select id="flash_asset" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;"><option value="">— select release first —</option></select>
+          <select id="flash_asset" style="padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px; width:100%;"><option value="">— select release first —</option></select>
           <div id="flash_asset_note" class="muted" style="font-size:11px; margin-top:2px; display:none;"></div>
 
           <span class="muted">Or upload .bin</span>
@@ -563,15 +588,15 @@ UI_HTML = r"""<!doctype html>
 
         <!-- Advanced settings (collapsed by default) -->
         <details style="margin-top:10px; font-size:12px;">
-          <summary style="cursor:pointer; color:#555; padding:4px 0; user-select:none;">Advanced settings</summary>
+          <summary style="cursor:pointer; color:var(--muted-col); padding:4px 0; user-select:none;">Advanced settings</summary>
           <div class="kv" style="margin-top:8px;">
             <span class="muted">Flash address</span>
             <div>
-              <input id="flash_addr" value="0x10000" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px; width:100%;" />
+              <input id="flash_addr" value="0x10000" style="padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px; width:100%;" />
               <div class="muted" style="font-size:11px; margin-top:3px;">Auto-set when you pick a device. App-only: 0x10000 · Meshcore full flash: 0x0</div>
             </div>
             <span class="muted">Baud rate</span>
-            <select id="flash_baud" style="padding:6px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;">
+            <select id="flash_baud" style="padding:6px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;">
               <option value="460800" selected>460800 (recommended)</option>
               <option value="921600">921600 (fast)</option>
               <option value="115200">115200 (safe fallback)</option>
@@ -581,9 +606,9 @@ UI_HTML = r"""<!doctype html>
 
         <div id="flash_full_erase_wrap" style="margin-top:10px; display:flex; align-items:center; gap:8px;">
           <input type="checkbox" id="flash_full_erase" />
-          <label for="flash_full_erase" style="font-size:12px; color:#555; cursor:pointer;">Full erase before flash <span class="muted" style="font-size:11px;">(fixes stuck/non-booting after upgrade)</span></label>
+          <label for="flash_full_erase" style="font-size:12px; color:var(--muted-col); cursor:pointer;">Full erase before flash <span class="muted" style="font-size:11px;">(fixes stuck/non-booting after upgrade)</span></label>
         </div>
-        <div id="flash_mc_erase_note" style="display:none; font-size:12px; color:#555; margin-top:10px; padding:8px 10px; background:#fff8e1; border:1px solid #ffe082; border-radius:8px;">
+        <div id="flash_mc_erase_note" style="display:none; font-size:12px; color:var(--muted-col); margin-top:10px; padding:8px 10px; background:#1a1500; border:1px solid #5a4500; border-radius:8px;">
           For first-time Meshcore install, pick the <b>[full flash]</b> variant from the board list above — it writes the complete merged binary at 0x0. No separate erase step needed.
         </div>
         <button id="flash_start_btn" style="width:100%; margin-top:12px; padding:10px; background:#1a1a2e; color:white; border:none; border-radius:10px; font-size:13px; cursor:pointer; font-weight:500;">⚡ Flash Now</button>
@@ -604,8 +629,8 @@ UI_HTML = r"""<!doctype html>
   <div class="card">
     <!-- Fabric selector -->
     <div style="display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap;">
-      <button class="radio-fab-btn active" data-rfab="meshtastic" style="padding:5px 14px; font-size:12px; border-radius:6px; border:1px solid #ccc; cursor:pointer; background:#1a1a2e; color:white;">📡 Meshtastic</button>
-      <button class="radio-fab-btn" data-rfab="meshcore" style="padding:5px 14px; font-size:12px; border-radius:6px; border:1px solid #ccc; cursor:pointer; background:white; color:#333;">◈ Meshcore</button>
+      <button class="radio-fab-btn active" data-rfab="meshtastic" style="padding:5px 14px; font-size:12px; border-radius:6px; border:1px solid var(--border2); cursor:pointer; background:#1a1a2e; color:white;">📡 Meshtastic</button>
+      <button class="radio-fab-btn" data-rfab="meshcore" style="padding:5px 14px; font-size:12px; border-radius:6px; border:1px solid var(--border2); cursor:pointer; background:var(--surface2); color:var(--text);">◈ Meshcore</button>
     </div>
 
     <!-- ===== MESHTASTIC PANEL ===== -->
@@ -860,14 +885,14 @@ UI_HTML = r"""<!doctype html>
         </div>
         <div class="rc-section">
           <div class="rc-section-title">Position</div>
-          <div id="mc-pos-map" style="height:220px; border-radius:8px; border:1px solid #ddd; margin-bottom:10px; z-index:1;"></div>
+          <div id="mc-pos-map" style="height:220px; border-radius:8px; border:1px solid var(--border); margin-bottom:10px; z-index:1;"></div>
           <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:4px;">
             <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:140px;">
-              <label style="min-width:60px; font-size:12px; color:#555;">Latitude</label>
+              <label style="min-width:60px; font-size:12px; color:var(--muted-col);">Latitude</label>
               <input type="number" id="mc_lat" step="0.000001" class="rc-input" placeholder="40.549217" style="flex:1; max-width:140px;">
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:140px;">
-              <label style="min-width:68px; font-size:12px; color:#555;">Longitude</label>
+              <label style="min-width:68px; font-size:12px; color:var(--muted-col);">Longitude</label>
               <input type="number" id="mc_lon" step="0.000001" class="rc-input" placeholder="-79.980021" style="flex:1; max-width:140px;">
             </div>
           </div>
@@ -1137,23 +1162,23 @@ UI_HTML = r"""<!doctype html>
     </div>
     <div id="global-map-container" style="height:520px; border-radius:8px; overflow:hidden; background:#0a0a14; position:relative;">
       <div id="global-map" style="height:100%; width:100%;"></div>
-      <div id="gmap_overlay" style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(10,10,20,0.8); color:#888; font-size:13px; pointer-events:none;">
+      <div id="gmap_overlay" style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(10,10,20,0.8); color:var(--muted-col); font-size:13px; pointer-events:none;">
         Loading global map…
       </div>
     </div>
     <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:10px;">
-      <div id="gmap_legend" style="display:flex; gap:16px; flex-wrap:wrap; font-size:11px; color:#888;">
+      <div id="gmap_legend" style="display:flex; gap:16px; flex-wrap:wrap; font-size:11px; color:var(--muted-col);">
         <span><span style="color:#60a5fa;">●</span> Meshtastic</span>
         <span><span style="color:#7fff7f;">●</span> Meshcore</span>
         <span><span style="color:#c084fc;">●</span> LXMF/Reticulum</span>
         <span><span style="color:#f59e0b;">●</span> Other</span>
       </div>
-      <div style="display:flex; gap:12px; flex-wrap:wrap; font-size:11px; color:#888; align-items:center;">
+      <div style="display:flex; gap:12px; flex-wrap:wrap; font-size:11px; color:var(--muted-col); align-items:center;">
         <span style="font-weight:600;">Ring = Trust:</span>
         <span style="color:#7fff7f;">● TRUSTED</span>
         <span style="color:#f59e0b;">● NEUTRAL</span>
         <span style="color:#ef4444;">● FLAGGED</span>
-        <span style="color:#888;">● UNKNOWN</span>
+        <span style="color:var(--muted-col);">● UNKNOWN</span>
       </div>
     </div>
   </div>
@@ -1164,7 +1189,7 @@ UI_HTML = r"""<!doctype html>
       <span class="muted" style="font-size:12px;" id="gmap-no-gps-count"></span>
     </div>
     <details>
-      <summary style="cursor:pointer; font-size:12px; color:#888; user-select:none;">Show nodes without GPS coordinates</summary>
+      <summary style="cursor:pointer; font-size:12px; color:var(--muted-col); user-select:none;">Show nodes without GPS coordinates</summary>
       <div id="gmap-no-gps-list" style="margin-top:8px; max-height:200px; overflow-y:auto;"></div>
     </details>
   </div>
@@ -1174,11 +1199,11 @@ UI_HTML = r"""<!doctype html>
     <div style="background:#1a1a2e; border:1px solid #333; border-radius:12px; padding:24px; min-width:320px; max-width:440px;">
       <h3 id="gmap-trust-title" style="margin:0 0 6px; font-size:16px;"></h3>
       <div class="muted" style="font-size:11px; margin-bottom:14px;">Node: <code id="gmap-trust-node"></code></div>
-      <label style="font-size:12px; color:#888;">Confidence: <strong id="gmap-trust-conf-display">75</strong></label>
+      <label style="font-size:12px; color:var(--muted-col);">Confidence: <strong id="gmap-trust-conf-display">75</strong></label>
       <input type="range" id="gmap-trust-confidence" min="10" max="100" value="75"
              style="display:block; width:100%; margin:4px 0 14px;"
              oninput="document.getElementById('gmap-trust-conf-display').textContent=this.value">
-      <label style="font-size:12px; color:#888;">Note (optional, max 80 chars)</label>
+      <label style="font-size:12px; color:var(--muted-col);">Note (optional, max 80 chars)</label>
       <input type="text" id="gmap-trust-note" maxlength="80"
              placeholder="Reason for this assertion…"
              style="display:block; width:100%; margin:4px 0 16px; padding:8px; background:#0d0d1a; border:1px solid #444; border-radius:6px; color:#e0e0e0; font-size:13px; box-sizing:border-box;">
@@ -2311,7 +2336,7 @@ function renderMeshDirectory() {
 
     return `
       <div data-meshnode="${n.node_num}"
-           style="padding:8px 10px; border-bottom:1px solid #eee; cursor:pointer;">
+           style="padding:8px 10px; border-bottom:1px solid var(--border); cursor:pointer;">
         <div style="display:flex; justify-content:space-between; gap:10px;">
           <div>
             <div style="font-size:12px;"><b>${esc(n.short_name || n.node_id || String(n.node_num))}</b></div>
@@ -2580,7 +2605,7 @@ function renderMeshNodes() {
                     : MESH_FABRIC === "lxmf"      ? (nodeId || "unknown")
                     : `mt:${nodeNum}`;
     const adminBadge = (MESH_FABRIC === "meshcore" && n.role === "ROUTER")
-      ? ` <span class="pill" style="border-color:#3aa655;font-size:10px;margin-left:3px;vertical-align:middle;">ADMIN</span>`
+      ? ` <span class="pill" style="border-color:#22c55e;font-size:10px;margin-left:3px;vertical-align:middle;color:#22c55e;">ADMIN</span>`
       : "";
 
     const tr = document.createElement("tr");
@@ -3049,7 +3074,7 @@ function renderMcRoomServers(adverts) {
         <span style="font-weight:600; color:#7fff7f;">${name}</span>
         <span class="badge" style="background:#1a3a1a; color:#7fff7f; font-size:10px; margin-left:6px;">Room Server</span>
         <span class="muted" style="font-size:11px; margin-left:8px;">${freq} · ${ago_} ago</span>
-        <div style="font-size:10px; color:#666; margin-top:2px;">Leave blank for no password (most room servers). Admin password: <code>password</code></div>
+        <div style="font-size:10px; color:var(--muted-col); margin-top:2px;">Leave blank for no password (most room servers). Admin password: <code>password</code></div>
       </div>
       <button class="btn" style="font-size:11px; background:#1a3a2a; color:#7fff7f;"
         onclick="mcJoinRoom('${esc(r.src||'')}','${name}')">Join →</button>
@@ -3218,9 +3243,9 @@ function renderRooms() {
 
   host.innerHTML = ROOMS.map(r => {
     const active = (ROOM_SELECTED === r.room_id);
-    const style = active ? "background:#111; color:white;" : "background:white;";
+    const style = active ? "background:var(--active); color:var(--accent); border-color:var(--accent);" : "background:var(--btn-bg); color:var(--muted-col);";
     return `
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #eee; ${style}">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid var(--border); ${style}">
         <div data-room="${esc(r.room_id)}"
             style="flex:1; padding:8px 10px; cursor:pointer;">
         <div style="font-size:12px;"><b>${esc(r.name)}</b></div>
@@ -3616,7 +3641,7 @@ const miniMesh = `
 <div style="margin-bottom:8px;">
   <div class="muted" style="margin-bottom:4px;">Notes</div>
   <textarea id="nodeNotes"
-            style="width:100%; min-height:72px; padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:12px;"
+            style="width:100%; min-height:72px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;"
             placeholder="Operator notes for this node...">${esc(mnode?.notes || "")}</textarea>
 </div>
 
@@ -3631,7 +3656,7 @@ const miniMesh = `
     <div class="sep"></div>
     <h2 style="font-size:14px;margin:0 0 8px 0;">Trust actions</h2>
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-      <button id="btnVouch" class="btn" style="border-color:#3aa655; color:#2a8b45;">+ Vouch</button>
+      <button id="btnVouch" class="btn" style="border-color:#22c55e; color:#22c55e;">+ Vouch</button>
       <button id="btnWarn" class="btn" style="border-color:#cc7700; color:#cc7700;">! Warn</button>
       ${about.some(t => t.sid === OPERATOR_KID && t.ct === 0)
         ? `<button id="btnRevoke" class="btn" style="border-color:#cc0000; color:#cc0000;">✕ Revoke my vouch</button>`
@@ -3644,15 +3669,15 @@ const miniMesh = `
         <label style="font-size:12px;">Confidence: <span id="vouchConfVal">75</span>%
           <input id="vouchConf" type="range" min="10" max="100" value="75" style="width:100%; margin-top:4px;" oninput="document.getElementById('vouchConfVal').textContent=this.value" />
         </label>
-        <input id="vouchNote" placeholder="Note (optional, max 80 chars)" maxlength="80" style="padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;" />
-        <select id="vouchExpiry" style="padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;">
+        <input id="vouchNote" placeholder="Note (optional, max 80 chars)" maxlength="80" style="padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:12px;" />
+        <select id="vouchExpiry" style="padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:12px;">
           <option value="168">Expires in 7 days</option>
           <option value="720" selected>Expires in 30 days</option>
           <option value="2160">Expires in 90 days</option>
           <option value="8760">Expires in 1 year</option>
         </select>
         <div style="display:flex; gap:8px; align-items:center;">
-          <button id="vouchSubmit" class="btn" style="border-color:#3aa655; color:#2a8b45;">Submit vouch</button>
+          <button id="vouchSubmit" class="btn" style="border-color:#22c55e; color:#22c55e;">Submit vouch</button>
           <div id="vouchMsg" class="muted" style="font-size:12px;"></div>
         </div>
       </div>
@@ -3661,8 +3686,8 @@ const miniMesh = `
     <div id="warnForm" style="display:none; padding:10px; border:1px solid rgba(204,119,0,.3); border-radius:10px; margin-bottom:8px; background:rgba(204,119,0,.04);">
       <div class="muted" style="margin-bottom:6px; font-size:12px;">Issue a WARN for this node (requires ≥2 unique warn signers to become FLAGGED)</div>
       <div style="display:flex; flex-direction:column; gap:8px;">
-        <input id="warnNote" placeholder="Reason (required, max 80 chars)" maxlength="80" style="padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;" />
-        <select id="warnExpiry" style="padding:6px 10px; border:1px solid #ddd; border-radius:8px; font-size:12px;">
+        <input id="warnNote" placeholder="Reason (required, max 80 chars)" maxlength="80" style="padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:12px;" />
+        <select id="warnExpiry" style="padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:12px;">
           <option value="168">Expires in 7 days</option>
           <option value="720" selected>Expires in 30 days</option>
           <option value="2160">Expires in 90 days</option>
@@ -4145,9 +4170,9 @@ function showMeshNodeCard(n) {
 
   body.innerHTML = `
     <div style="font-weight:600;font-size:14px;margin-bottom:6px;padding-right:20px;">
-      ${esc(name)}${isAdmin ? ' <span class="pill" style="border-color:#3aa655;font-size:10px;vertical-align:middle;">ADMIN</span>' : ''}
+      ${esc(name)}${isAdmin ? ' <span class="pill" style="border-color:#22c55e;font-size:10px;vertical-align:middle;color:#22c55e;">ADMIN</span>' : ''}
     </div>
-    <div style="font-size:11px;color:#888;margin-bottom:10px;word-break:break-all;">${esc(displayId)}</div>
+    <div style="font-size:11px;color:var(--muted-col);margin-bottom:10px;word-break:break-all;">${esc(displayId)}</div>
     <div class="kv" style="font-size:12px;gap:4px 8px;">
       <span class="muted">Hardware</span><span>${esc(hw)}</span>
       <span class="muted">Role</span><span>${esc(role)}</span>
@@ -4246,7 +4271,7 @@ function rpRenderPorts(ports, assignedMesh, assignedMc) {
   if (!ports || !ports.length) return;
   const list = document.getElementById("rp_port_list");
   const warn = (ports.length >= 2 && (!assignedMesh || !assignedMc))
-    ? `<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
+    ? `<div style="background:#1a1500;border:1px solid #5a4500;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
         ⚠️ <b>${ports.length} serial ports detected — please assign each radio below.</b>
        </div>` : "";
   list.innerHTML = warn + ports.map(p => {
@@ -4256,11 +4281,11 @@ function rpRenderPorts(ports, assignedMesh, assignedMc) {
     const isMc   = assignedMc   && assignedMc   === port;
     const badge  = isMesh ? ' <span style="color:#1a3a5c;font-weight:600;">[Meshtastic]</span>'
                  : isMc   ? ' <span style="color:#4a9eff;font-weight:600;">[Meshcore]</span>' : "";
-    return `<div style="margin-bottom:6px;padding:6px 10px;background:#f5f5f5;border-radius:8px;">
-      <div style="color:#444;font-size:12px;margin-bottom:3px;">${desc}${badge}</div>
-      <div style="font-family:monospace;font-size:11px;color:#555;margin-bottom:4px;">${port}</div>
+    return `<div style="margin-bottom:6px;padding:6px 10px;background:var(--surface2);border-radius:8px;">
+      <div style="color:var(--muted-col);font-size:12px;margin-bottom:3px;">${desc}${badge}</div>
+      <div style="font-family:monospace;font-size:11px;color:var(--muted-col);margin-bottom:4px;">${port}</div>
       <div style="display:flex;gap:10px;">
-        <span style="font-size:11px;color:#888;cursor:pointer;text-decoration:underline;"
+        <span style="font-size:11px;color:var(--muted-col);cursor:pointer;text-decoration:underline;"
           onclick="document.getElementById('rp_meshtastic').value='${port}'">[→ Set as Meshtastic]</span>
         <span style="font-size:11px;color:#4a9eff;cursor:pointer;text-decoration:underline;"
           onclick="document.getElementById('rp_meshcore').value='${port}'">[→ Set as Meshcore]</span>
@@ -4306,11 +4331,11 @@ document.getElementById("rp_scan_btn")?.addEventListener("click", async () => {
     if (!ports.length) { list.textContent = "No serial ports found."; return; }
     let warn = "";
     if (ports.length >= 2 && (!mc || !mesh)) {
-      warn = `<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
+      warn = `<div style="background:#1a1500;border:1px solid #5a4500;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
         ⚠️ <b>${ports.length} radios detected — assign each radio below, then Save.</b></div>`;
     }
     if (ports.some(p => p.duplicate_id)) {
-      warn += `<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
+      warn += `<div style="background:#1a1500;border:1px solid #5a4500;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
         ⚠️ <b>These radios share the same USB ID.</b> Use ttyUSB paths and keep each radio in the same USB port.</div>`;
     }
     list.innerHTML = warn + ports.map(p => {
@@ -4318,11 +4343,11 @@ document.getElementById("rp_scan_btn")?.addEventListener("click", async () => {
       const pathLabel = p.by_id
         ? `<span style="font-family:monospace;font-size:11px;color:#1a3a5c;">${p.by_id}</span> <span class="muted" style="font-size:10px;">(→ ${p.resolved})</span>`
         : `<span style="font-family:monospace;font-size:11px;">${p.port}</span>`;
-      return `<div style="margin-bottom:6px;padding:6px 10px;background:#f5f5f5;border-radius:8px;">
-        <div style="color:#444;font-size:12px;margin-bottom:3px;">${p.desc || p.port}</div>
+      return `<div style="margin-bottom:6px;padding:6px 10px;background:var(--surface2);border-radius:8px;">
+        <div style="color:var(--muted-col);font-size:12px;margin-bottom:3px;">${p.desc || p.port}</div>
         <div style="margin-bottom:4px;">${pathLabel}</div>
         <div style="display:flex;gap:10px;">
-          <span style="font-size:11px;color:#888;cursor:pointer;text-decoration:underline;"
+          <span style="font-size:11px;color:var(--muted-col);cursor:pointer;text-decoration:underline;"
             onclick="document.getElementById('rp_meshtastic').value='${stablePath}'">[→ Set as Meshtastic]</span>
           <span style="font-size:11px;color:#4a9eff;cursor:pointer;text-decoration:underline;"
             onclick="document.getElementById('rp_meshcore').value='${stablePath}'">[→ Set as Meshcore]</span>
@@ -4493,10 +4518,10 @@ async function flashReleaseChanged() {
       ? "🌙 Nightly build — may be unstable. Recommended for testing or if you know your device."
       : "⚠️ Beta / pre-release — may contain bugs. Use a Stable release for production nodes.";
     note.textContent = msg;
-    note.style.cssText = "display:block; font-size:11px; padding:6px 10px; border-radius:8px; background:#fff3cd; border:1px solid #ffc107; color:#856404; margin-top:2px;";
+    note.style.cssText = "display:block; font-size:11px; padding:6px 10px; border-radius:8px; background:#2a2000; border:1px solid #f59e0b; color:#f59e0b; margin-top:2px;";
   } else {
     note.textContent = "✅ Stable release.";
-    note.style.cssText = "display:block; font-size:11px; padding:6px 10px; border-radius:8px; background:#d4edda; border:1px solid #28a745; color:#155724; margin-top:2px;";
+    note.style.cssText = "display:block; font-size:11px; padding:6px 10px; border-radius:8px; background:#1a3a1a; border:1px solid #22c55e; color:#22c55e; margin-top:2px;";
   }
 
   if (FLASH_TARGET === "meshtastic") {
@@ -4850,7 +4875,7 @@ function rcRenderChannels(channels) {
     else if (psk)       pskLabel = `Custom (${Math.round(atob(psk).length * 1)} bytes)`;
     const isPrimary = role === "PRIMARY";
     return `
-      <div class="rc-section" style="border:1px solid #eee; border-radius:10px; padding:12px; margin-bottom:10px;">
+      <div class="rc-section" style="border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:10px;">
         <div class="rc-section-title" style="border:none; padding:0; margin-bottom:10px;">
           Channel ${idx}${isPrimary ? ' — Primary' : ''}
         </div>
@@ -5393,10 +5418,10 @@ async function refreshGlobalMap() {
         <strong style="color:#e0e0e0;">${label}</strong>
         <span style="color:${fabricColor}; margin-left:6px; font-size:10px;">${esc(n.fabric||"")}</span><br>
         <span style="color:${trustColor}; font-weight:600;">${trustStatus}</span>
-        ${n.vouch_count ? `<span style="color:#888; font-size:10px;"> · ${n.vouch_count} vouch${n.vouch_count>1?"es":""}</span>` : ""}
+        ${n.vouch_count ? `<span style="color:var(--muted-col); font-size:10px;"> · ${n.vouch_count} vouch${n.vouch_count>1?"es":""}</span>` : ""}
         ${n.warn_count  ? `<span style="color:#ef4444; font-size:10px;"> · ⚠ ${n.warn_count} warn${n.warn_count>1?"s":""}</span>` : ""}
-        <br><span style="color:#666; font-size:10px;">Last seen: ${ageTxt} · ${n.reporter_count||0} reporter${(n.reporter_count||0)!==1?"s":""}</span>
-        ${n.lat && n.lon ? `<br><span style="color:#555; font-size:9px;">${n.lat.toFixed(5)}, ${n.lon.toFixed(5)}</span>` : ""}
+        <br><span style="color:var(--muted-col); font-size:10px;">Last seen: ${ageTxt} · ${n.reporter_count||0} reporter${(n.reporter_count||0)!==1?"s":""}</span>
+        ${n.lat && n.lon ? `<br><span style="color:var(--muted-col); font-size:9px;">${n.lat.toFixed(5)}, ${n.lon.toFixed(5)}</span>` : ""}
         <div style="margin-top:8px; display:flex; gap:6px;">
           <button onclick="gmapVouch('${nodeId}')" style="flex:1; padding:4px; background:#1a3a1a; color:#7fff7f; border:1px solid #2a5a2a; border-radius:4px; cursor:pointer; font-size:11px;">✓ Vouch</button>
           <button onclick="gmapWarn('${nodeId}')"  style="flex:1; padding:4px; background:#3a1a1a; color:#ef4444; border:1px solid #5a2a2a; border-radius:4px; cursor:pointer; font-size:11px;">⚠ Warn</button>
@@ -5518,6 +5543,11 @@ setInterval(() => {
 }, 60000);
 
 </script>
+<div style="text-align:center; padding:12px 0 8px 0; font-size:11px; color:var(--muted-col);">
+  <a href="https://github.com/RMPRanoko/rcpCodex/issues" target="_blank" style="color:var(--muted-col); text-decoration:none;">Report a bug ↗</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/RMPRanoko" target="_blank" style="color:var(--muted-col); text-decoration:none;">GitHub ↗</a>
+</div>
 </body>
 </html>
 """

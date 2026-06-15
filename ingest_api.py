@@ -1,8 +1,11 @@
 # ingest_api.py
 from __future__ import annotations
 
+import logging
 import time
 import asyncio
+
+log = logging.getLogger("ingest_api")
 
 from typing import Optional
 from pydantic import BaseModel
@@ -73,6 +76,15 @@ EVENT_LOCK = asyncio.Lock()
 
 app = FastAPI(title="RCP Control Plane", version="0.1")
 
+from fastapi.middleware.cors import CORSMiddleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "X-RCP-Key"],
+)
+
 def _db_maintenance_work() -> None:
     """Blocking DB maintenance — run via asyncio.to_thread to keep event loop free."""
     cutoff = int(time.time()) - 7 * 86400
@@ -106,6 +118,11 @@ async def _startup():
     asyncio.create_task(_federation_sync_loop())
     asyncio.create_task(_sighting_push_loop())
     asyncio.create_task(_db_maintenance_loop())
+    if not HOSTED_SLUG and not SELF_API_KEY:
+        log.warning(
+            "RCP_API_KEY not set — /admin/* endpoints are unauthenticated. "
+            "Set RCP_API_KEY in .env to restrict access if this panel is internet-facing."
+        )
 
 
 # ── Hosted instance session middleware ────────────────────────────────────────
@@ -116,6 +133,11 @@ _PUBLIC_PATHS = {"/auth/portal", "/health", "/status"}
 
 @app.middleware("http")
 async def hosted_session_guard(request: Request, call_next):
+    # Self-hosted API key guard (opt-in, protects /admin/* when internet-facing)
+    if SELF_API_KEY and not HOSTED_SLUG and request.url.path.startswith("/admin/"):
+        auth = request.headers.get("authorization", "")
+        if auth != f"Bearer {SELF_API_KEY}":
+            return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
     if not HOSTED_SLUG:
         return await call_next(request)
     if request.url.path in _PUBLIC_PATHS:
@@ -198,8 +220,14 @@ operator_identity.load_or_create(keyring_store)
 # Hosted instance identity (set when running as a cloud-provisioned instance)
 HOSTED_SLUG            = os.environ.get("HOSTED_SLUG", "")
 PORTAL_URL             = os.environ.get("PORTAL_URL", "https://portal.remappedprotocol.org")
-_PORTAL_SESSION_SECRET = os.environ.get("RCP_RELAY_KEY", "")  # reuse relay key for session HMAC
+# Session secret: use dedicated key if set, fall back to relay key for backward compat
+_PORTAL_SESSION_SECRET = (
+    os.environ.get("RCP_SESSION_SECRET")
+    or os.environ.get("RCP_RELAY_KEY", "")
+)
 AGENT_KEY              = os.environ.get("RCP_AGENT_KEY", "")
+# Self-hosted API key: opt-in protection for /admin/* endpoints when internet-facing
+SELF_API_KEY           = os.environ.get("RCP_API_KEY", "")
 
 
 def _load_fed_config_from_db() -> dict:
@@ -796,7 +824,7 @@ async def ingest(request: Request):
         if ok:
             evt = {"type": "KAM", "kid": kid.hex() if kid else None, "reason": reason, "ts": int(time.time())}
             emit(evt)
-            print("EMIT", evt)
+            log.debug("EMIT %s", evt)
         if ok and kid:
             now_ts = int(time.time())
             upsert_node_seen(keyring_store.db, kid, now_ts, state="online")
@@ -2832,7 +2860,7 @@ class FlashStartIn(BaseModel):
 
 def _flash_emit(line: str) -> None:
     _flash_lines.append(line)
-    print(f"[FLASH] {line}", flush=True)
+    log.debug("[FLASH] %s", line)
 
 
 def _run_esptool(port: str, parts: list, baud: int) -> None:

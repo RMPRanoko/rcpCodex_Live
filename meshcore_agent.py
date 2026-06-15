@@ -34,6 +34,8 @@ log = logging.getLogger("mc_agent")
 
 RCP_API              = os.environ.get("RCP_API", "http://127.0.0.1:8788").rstrip("/")
 RCP_AGENT_KEY        = os.environ.get("RCP_AGENT_KEY", "")
+# Self-hosted local panel key (RCP_AGENT_KEY takes precedence when both are set)
+_LOCAL_API_KEY       = os.environ.get("RCP_API_KEY", "")
 RCP_API_SECONDARY    = os.environ.get("RCP_API_SECONDARY", "").rstrip("/")
 RCP_AGENT_KEY_2      = os.environ.get("RCP_AGENT_KEY_SECONDARY", "")
 ROOM_ID         = os.environ.get("RCP_MC_ROOM_ID", "ops")
@@ -63,7 +65,8 @@ def rcp_id_from_mc(node_id_hex: str) -> str:
 
 
 def _auth_headers() -> dict:
-    return {"Authorization": f"Bearer {RCP_AGENT_KEY}"} if RCP_AGENT_KEY else {}
+    key = RCP_AGENT_KEY or _LOCAL_API_KEY
+    return {"Authorization": f"Bearer {key}"} if key else {}
 
 def _auth_headers_2() -> dict:
     return {"Authorization": f"Bearer {RCP_AGENT_KEY_2}"} if RCP_AGENT_KEY_2 else {}
