@@ -1,19 +1,30 @@
 # Python environment
 venv/
-.env/
 __pycache__/
 *.py[cod]
 
 # Node/Javascript
 node_modules/
 
+# Environment files — never commit
+.env
+.env.local
+.env.*.local
+
+# Runtime data directory (SQLite DBs, LXMF identity, WAL files)
+data/
+
 # Logs and databases
 *.log
+*.sqlite
 *.sqlite3
 *.db
+*.db-shm
 *.db-wal
+
+# Cryptographic key files
+*.key
 
 # OS specific
 .DS_Store
 .vscode/
-.db-wal
