@@ -454,7 +454,10 @@ UI_HTML = r"""<!doctype html>
   <div class="card">
 <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
   <h2 style="font-size:14px;margin:0;">Rooms</h2>
-  <div class="muted" style="font-size:12px;">Unified chat</div>
+  <div style="display:flex; gap:6px; align-items:center;">
+    <span style="font-size:9px; background:#0d1f2d; color:#06b6d4; border:1px solid #1e4a70; border-radius:4px; padding:1px 5px;">MT Meshtastic</span>
+    <span style="font-size:9px; background:#1a1a3a; color:#818cf8; border:1px solid #2a2a5a; border-radius:4px; padding:1px 5px;">MC Meshcore</span>
+  </div>
 </div>
 <div style="display:flex; gap:8px; align-items:center; margin: 8px 0 10px 0;">
   <input id="room_id" placeholder="room_id (e.g. ops)" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:10px; font-size:12px;" />
@@ -3245,26 +3248,27 @@ function mcOpenNewDM() {
 }
 
 async function mcOpenChannel() {
-  // Open the public Meshcore channel in the Rooms tab
-  const roomId = "chan_mc_0";
-  const roomName = "📡 MC Public Channel";
-  // Switch to Rooms tab and open this room
+  const roomId   = "chan_mc_0";
+  const roomName = "MC Public Channel";
+  // Ensure the room exists via the standard rooms API
+  try {
+    await fetch(API + "/rooms", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({room_id: roomId, name: roomName}),
+    });
+  } catch(_) {}
+  // Switch to Rooms tab
   document.querySelectorAll(".main-tab").forEach(t => t.classList.remove("active"));
   document.querySelectorAll(".main-panel").forEach(p => p.style.display = "none");
   const roomsTab = document.querySelector(".main-tab[data-tab='rooms']");
   if (roomsTab) roomsTab.classList.add("active");
   const roomsPanel = document.getElementById("panel-rooms");
   if (roomsPanel) roomsPanel.style.display = "";
-  // Create the room if it doesn't exist then open it
-  try {
-    await fetch(API + "/admin/rooms/ensure", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({room_id: roomId, name: roomName, fabric: "meshcore"}),
-    });
-  } catch(_) {}
-  if (typeof openRoom === "function") openRoom(roomId, roomName);
-  else if (typeof renderRooms === "function") renderRooms();
+  // Open the channel room
+  ROOM_SELECTED = roomId;
+  if (typeof openRoom === "function") await openRoom(roomId);
+  renderRooms();
 }
 
 async function _refreshMcChannelPreview() {
@@ -3299,14 +3303,27 @@ function renderRooms() {
     return;
   }
 
-  host.innerHTML = ROOMS.map(r => {
+  // Sort rooms: Meshtastic first, then Meshcore, then others
+  const _roomsSorted = [...ROOMS].sort((a, b) => {
+    const fab = r => r.room_id.startsWith("chan_mc") || r.room_id.startsWith("dm_mc") ? 1 :
+                     r.room_id === "ops" || r.room_id.startsWith("dm_") ? 0 : 2;
+    return fab(a) - fab(b);
+  });
+
+  host.innerHTML = _roomsSorted.map(r => {
     const active = (ROOM_SELECTED === r.room_id);
     const style = active ? "background:var(--active); color:var(--accent); border-color:var(--accent);" : "background:var(--btn-bg); color:var(--muted-col);";
+    // Fabric badge
+    const isMC = r.room_id.startsWith("chan_mc") || r.room_id.startsWith("dm_mc");
+    const isMT = !isMC;
+    const badge = isMC
+      ? `<span style="font-size:9px; background:#1a1a3a; color:#818cf8; border:1px solid #2a2a5a; border-radius:4px; padding:1px 4px; margin-left:4px;">MC</span>`
+      : `<span style="font-size:9px; background:#0d1f2d; color:#06b6d4; border:1px solid #1e4a70; border-radius:4px; padding:1px 4px; margin-left:4px;">MT</span>`;
     return `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid var(--border); ${style}">
         <div data-room="${esc(r.room_id)}"
             style="flex:1; padding:8px 10px; cursor:pointer;">
-        <div style="font-size:12px;"><b>${esc(r.name)}</b></div>
+        <div style="font-size:12px; display:flex; align-items:center;"><b>${esc(r.name)}</b>${badge}</div>
         <div class="mono" style="font-size:11px; opacity:.8;">${esc(r.room_id)}</div>
         </div>
 
