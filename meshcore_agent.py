@@ -404,7 +404,10 @@ async def poll_tx(mc: MeshCore) -> None:
                     pass
                 contact = mc.get_contact_by_key_prefix(dest_key) or mc.get_contact_by_key_prefix(dest_key[:6])
             if contact:
-                await asyncio.wait_for(mc.commands.send_msg(contact, text), timeout=15)
+                try:
+                    await asyncio.wait_for(mc.commands.send_msg_with_retry(contact, text), timeout=30)
+                except Exception:
+                    await asyncio.wait_for(mc.commands.send_msg(contact, text), timeout=15)
                 log.info("TX job %d: msg sent to %s", job_id, dest_key[:8])
                 success = True
             else:
@@ -463,14 +466,8 @@ def ingest_chan_msg(payload: dict) -> None:
         src     = payload.get("pubkey_prefix") or payload.get("src", "unknown")
         ts      = payload.get("sender_timestamp", int(time.time()))
 
-        # Route to the active room server's DM conversation so messages appear
-        # in the correct room rather than flooding the ops feed.
-        confirmed = [(pfx, sess) for pfx, sess in _room_sessions.items() if sess.get("confirmed")]
-        if confirmed:
-            pfx, _sess = max(confirmed, key=lambda x: x[1].get("last_login", 0))
-            room_id = f"dm_mc_{pfx}"
-        else:
-            room_id = ROOM_ID
+        # Always route to the dedicated public channel room so it shows in its own tab.
+        room_id = f"chan_mc_{chan}"
 
         body = {
             "fabric":  "meshcore",
@@ -856,11 +853,13 @@ async def run_agent(port: str) -> None:
     dir_last = tel_last = hb_last = port_check_last = 0.0
     cfg_push_last = cfg_poll_last = ports_report_last = 0.0
     contacts_refresh_last = 0.0
+    get_msg_last = 0.0
     HEARTBEAT_EVERY = 30.0
     MC_CFG_PUSH_EVERY = 120.0
     MC_CFG_POLL_EVERY = 10.0
     PORTS_EVERY = 30.0
     CONTACTS_REFRESH_EVERY = 60.0
+    GET_MSG_EVERY = 20.0
 
     while True:
         now = time.time()
@@ -872,6 +871,15 @@ async def run_agent(port: str) -> None:
         # Periodically refresh mc.contacts from the radio so newly-seen nodes
         # (e.g. a radio that sent us a DM but was not in contacts at startup)
         # become reachable for outbound DMs.
+        # Poll get_msg() periodically so buffered messages are fetched even if
+        # MESSAGES_WAITING doesn't fire (firmware v1.16+ behavior change).
+        if now - get_msg_last >= GET_MSG_EVERY:
+            try:
+                await asyncio.wait_for(mc.commands.get_msg(), timeout=8)
+            except Exception:
+                pass
+            get_msg_last = now
+
         if now - contacts_refresh_last >= CONTACTS_REFRESH_EVERY:
             try:
                 before = len(mc.contacts)

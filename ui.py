@@ -388,6 +388,18 @@ UI_HTML = r"""<!doctype html>
     </div>
   </div>
 
+  <!-- ── Public Channel ──────────────────────────── -->
+  <div class="card" style="margin-bottom:12px;">
+    <div class="card-title" style="display:flex; align-items:center; gap:10px;">
+      📡 Public Channel
+      <span class="muted" style="font-size:11px; font-weight:normal;">broadcast to all nearby nodes</span>
+      <button class="btn" style="margin-left:auto; font-size:11px;" onclick="mcOpenChannel()">Open →</button>
+    </div>
+    <div id="mc-channel-preview" style="margin-top:6px; font-size:12px; color:var(--muted-col);">
+      Loading…
+    </div>
+  </div>
+
   <!-- ── Room Servers ─────────────────────────────── -->
   <div class="card" style="margin-bottom:12px;">
     <div class="card-title" style="display:flex; align-items:center; gap:10px;">
@@ -2985,7 +2997,7 @@ async function refreshRooms() {
 let _mcJoinKey = "";
 
 async function refreshMcChat() {
-  await Promise.allSettled([refreshMcContacts(), refreshMcAdverts(), refreshMcDMs()]);
+  await Promise.allSettled([refreshMcContacts(), refreshMcAdverts(), refreshMcDMs(), _refreshMcChannelPreview()]);
 }
 
 async function refreshMcContacts() {
@@ -3230,6 +3242,52 @@ function mcOpenNewDM() {
   }
   const picked = nodes[0]; // Simple: open DM with first contact; ideally a modal picker
   openDmForFabric("meshcore", picked);
+}
+
+async function mcOpenChannel() {
+  // Open the public Meshcore channel in the Rooms tab
+  const roomId = "chan_mc_0";
+  const roomName = "📡 MC Public Channel";
+  // Switch to Rooms tab and open this room
+  document.querySelectorAll(".main-tab").forEach(t => t.classList.remove("active"));
+  document.querySelectorAll(".main-panel").forEach(p => p.style.display = "none");
+  const roomsTab = document.querySelector(".main-tab[data-tab='rooms']");
+  if (roomsTab) roomsTab.classList.add("active");
+  const roomsPanel = document.getElementById("panel-rooms");
+  if (roomsPanel) roomsPanel.style.display = "";
+  // Create the room if it doesn't exist then open it
+  try {
+    await fetch(API + "/admin/rooms/ensure", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({room_id: roomId, name: roomName, fabric: "meshcore"}),
+    });
+  } catch(_) {}
+  if (typeof openRoom === "function") openRoom(roomId, roomName);
+  else if (typeof renderRooms === "function") renderRooms();
+}
+
+async function _refreshMcChannelPreview() {
+  const el = document.getElementById("mc-channel-preview");
+  if (!el) return;
+  try {
+    const r = await fetch(API + "/admin/rooms/messages?room_id=chan_mc_0&limit=3").then(r => r.json());
+    const msgs = (r.messages || []).reverse();
+    if (!msgs.length) {
+      el.textContent = "No messages yet — open the channel to send the first one.";
+      return;
+    }
+    el.innerHTML = msgs.map(m => {
+      const name = esc(m.src?.slice(0,8) || "?");
+      const txt  = esc((m.text || "").slice(0, 60));
+      return `<div style="padding:2px 0; border-bottom:1px solid #1a1a2e; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+        <span style="color:#818cf8; font-size:11px;">${name}</span>
+        <span style="color:#ccc; font-size:12px; margin-left:6px;">${txt}</span>
+      </div>`;
+    }).join("");
+  } catch(_) {
+    el.textContent = "No messages yet.";
+  }
 }
 
 function renderRooms() {
