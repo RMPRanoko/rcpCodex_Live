@@ -413,8 +413,14 @@ async def poll_tx(mc: MeshCore) -> None:
             else:
                 log.warning("TX job %d: contact not found after refresh — mc.contacts has %d entries: %s",
                             job_id, len(mc.contacts), list(mc.contacts.keys())[:3])
+        elif selector.startswith("chan:"):
+            chan_idx = int(selector.split(":")[-1]) if selector.split(":")[-1].isdigit() else CHANNEL
+            await asyncio.wait_for(mc.commands.send_chan_msg(chan_idx, text), timeout=15)
+            log.info("TX job %d: chan[%d] sent", job_id, chan_idx)
+            success = True
         else:
             await asyncio.wait_for(mc.commands.send_chan_msg(CHANNEL, text), timeout=15)
+            log.info("TX job %d: chan[%d] sent (fallback)", job_id, CHANNEL)
             success = True
     except Exception as exc:
         log.warning("TX job %d send error: %r", job_id, exc)

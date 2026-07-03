@@ -2609,6 +2609,13 @@ def room_send(room_id: str, body: RoomSendIn):
                 keyring_store.db.commit()
                 routes = _room_routes("ops")
 
+            # Self-heal Meshcore public channel rooms (chan_mc_N)
+            if not routes and room_id.startswith("chan_mc_"):
+                chan_idx = room_id.split("_")[-1]
+                ensure_room_route(keyring_store.db, room_id, "meshcore", f"chan:{chan_idx}", meta={"auto": True}, enabled=1)
+                keyring_store.db.commit()
+                routes = _room_routes(room_id)
+
             if not routes:
                 routes = [{"fabric": "local", "selector": "room", "meta": {"note": "no_routes_configured"}}]
 
